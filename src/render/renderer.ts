@@ -10,6 +10,7 @@ export interface Highlights {
   capture: Set<number>;
   merge: Set<number>;
   chop: Set<number>;
+  build: Set<number>;
 }
 
 export const EMPTY_HIGHLIGHTS: Highlights = {
@@ -18,6 +19,7 @@ export const EMPTY_HIGHLIGHTS: Highlights = {
   capture: new Set(),
   merge: new Set(),
   chop: new Set(),
+  build: new Set(),
 };
 
 const HEX_SIZE = 30;
@@ -161,6 +163,7 @@ export class Renderer {
     fillHexes(hl.chop, 'rgba(255,255,255,0.30)');
     fillHexes(hl.merge, `rgba(80,255,120,${0.35 + pulse * 0.2})`);
     fillHexes(hl.capture, `rgba(255,70,70,${0.40 + pulse * 0.25})`);
+    fillHexes(hl.build, `rgba(90,170,255,${0.35 + pulse * 0.25})`);
     if (hover !== null && hover >= 0) {
       fillHexes(new Set([hover]), 'rgba(255,255,255,0.14)');
     }

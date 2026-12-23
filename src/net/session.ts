@@ -152,6 +152,8 @@ export class NetSession extends BaseSession {
   lobby: LobbyRoom | null = null;
   settings: LobbySettings;
   seats: Array<string | null> = []; // peerId per seat (null = AI)
+  /** Seats reserved for bots: joining humans never take them. */
+  botSeats: boolean[] = [];
   names: string[] = [];
   connected = false;
   started = false;
@@ -164,6 +166,9 @@ export class NetSession extends BaseSession {
     this.listener = listener;
     this.seats = new Array<string | null>(settings.players).fill(null);
     this.names = defaultNames(settings.players);
+    const bots = Math.max(0, Math.min(settings.bots ?? 0, settings.players - 1));
+    this.botSeats = new Array<boolean>(settings.players).fill(false);
+    for (let i = settings.players - bots; i < settings.players; i++) this.botSeats[i] = true;
   }
 
   /* ---------------- transport wiring ---------------- */
@@ -225,8 +230,8 @@ export class NetSession extends BaseSession {
       case 'hello': {
         let seat = this.seats.indexOf(from);
         if (seat < 0) {
-          seat = this.seats.indexOf(null);
-          if (seat < 0 || seat === -1) {
+          seat = this.seats.findIndex((s, i) => s === null && !this.botSeats[i]);
+          if (seat < 0) {
             this.transport?.send({ t: 'reject', why: 'roomFull' }, from);
             return;
           }
@@ -355,7 +360,7 @@ export class NetSession extends BaseSession {
       if (i === 0) kind = 'local';
       else if (this.seats[i] !== null) kind = 'remote';
       state.players[i].kind = kind;
-      state.players[i].name = this.names[i];
+      state.players[i].name = this.botSeats[i] && this.seats[i] === null ? `Bot ${i + 1}` : this.names[i];
     }
     this.state = state;
     this.myPlayer = 0;

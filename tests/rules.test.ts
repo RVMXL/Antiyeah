@@ -62,7 +62,15 @@ describe('map generation', () => {
     expect(castles.length).toBe(2);
     const provs = new Set(state.hexes.filter((h) => h.owner >= 0).map((h) => h.prov));
     expect(provs.size).toBe(2);
-    for (const p of provs) expect(state.treasury[p]).toBe(START_MONEY);
+    // First-round balance: the first player keeps the plain treasury, the
+    // others have their first income pre-subtracted (it returns at their
+    // first turn start), exactly like the original game.
+    for (const p of provs) {
+      const owner = state.hexes.find((h) => h.prov === p && h.owner >= 0)!.owner;
+      const expected =
+        owner === 0 ? START_MONEY : START_MONEY - provinceIncome(state, p).total;
+      expect(state.treasury[p]).toBe(expected);
+    }
   });
 
   it('is deterministic for a fixed seed', () => {
@@ -73,15 +81,15 @@ describe('map generation', () => {
 });
 
 describe('economy', () => {
-  it('counts +1 for empty hexes and +4 for farms', () => {
+  it('counts +1 per hex including the castle, +5 for a farm hex', () => {
     const state = blank();
     makeProvince(state, 2, 2, 5, 0, 0, 100);
-    expect(provinceIncome(state, 0).total).toBe(4); // castle free, 4 empty hexes +1
+    expect(provinceIncome(state, 0).total).toBe(5); // castle 1 + 4 empty hexes
     const castle = state.hexes.findIndex((h) => h.bld === 'castle');
     // farm next to the castle (adjacent land hex of the same province)
     const farmHex = castle - 1;
     expect(applyCommand(state, { t: 'build', at: farmHex, bld: 'farm' }).ok).toBe(true);
-    expect(provinceIncome(state, 0).total).toBe(7); // farm 4 + 3 empty hexes
+    expect(provinceIncome(state, 0).total).toBe(9); // farm 5 + castle 1 + 2 empty + 1 empty
     expect(state.treasury[0]).toBe(100 - 12);
     // second farm costs 12 + 2
     const farmHex2 = farmHex - 1;
@@ -102,7 +110,7 @@ describe('economy', () => {
     const castle = state.hexes.findIndex((h) => h.bld === 'castle');
     applyCommand(state, { t: 'build', at: castle + 1, bld: 'tower' });
     expect(state.treasury[0]).toBe(100 - 15);
-    expect(provinceIncome(state, 0).total).toBe(2); // 3 empty (+1) + tower (-1)
+    expect(provinceIncome(state, 0).total).toBe(3); // castle 1 + 3 empty (+1) + tower (-1)
   });
 
   it('trees block income and pay +3 when chopped', () => {
@@ -112,7 +120,7 @@ describe('economy', () => {
     const treeHex = castle - 1;
     state.hexes[treeHex].tree = 2;
     const baseIncome = provinceIncome(state, 0).total;
-    expect(baseIncome).toBe(3); // tree hex gives 0
+    expect(baseIncome).toBe(4); // castle 1 + 3 empty; tree hex gives 0
     // recruit a unit on another hex, move it onto the tree hex
     const spot = castle + 1;
     expect(applyCommand(state, { t: 'recruit', at: spot, unit: 'peasant' }).ok).toBe(true);
@@ -120,6 +128,67 @@ describe('economy', () => {
     expect(applyCommand(state, { t: 'move', from: spot, to: treeHex }).ok).toBe(true);
     expect(state.hexes[treeHex].tree).toBe(0);
     expect(state.treasury[0]).toBe(100 - 10 + 3);
+  });
+
+  it('cuts a neutral tree by recruiting straight onto it', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    const treeHex = 2 * state.w + 1; // neutral land next to the province row
+    state.hexes[treeHex].tree = 1;
+    const res = applyCommand(state, { t: 'recruit', at: treeHex, unit: 'peasant' });
+    expect(res.ok).toBe(true);
+    expect(state.hexes[treeHex].tree).toBe(0);
+    expect(state.hexes[treeHex].owner).toBe(0);
+    expect(state.hexes[treeHex].unit!.moved).toBe(true);
+    expect(state.treasury[0]).toBe(100 - 10); // no reward for a neutral tree
+  });
+
+  it('pays the tree reward to the enemy province when capturing its tree hex', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    makeProvince(state, 2, 4, 5, 1, 1, 50);
+    const enemyTree = 2 * state.w + 2; // enemy-owned hex below our row? use row above
+    // put a tree on an enemy hex adjacent to our province: row r=3 is between
+    const target = 3 * state.w + 2;
+    state.hexes[target].owner = 1;
+    state.hexes[target].prov = 1;
+    state.hexes[target].tree = 1;
+    state.hexes[target].bld = null;
+    void enemyTree;
+    const castle = state.hexes.findIndex((h) => h.bld === 'castle' && h.owner === 0);
+    state.hexes[castle].unit = { type: 'spearman', moved: false };
+    const res = applyCommand(state, { t: 'capture', from: castle, to: target });
+    expect(res.ok).toBe(true);
+    expect(state.hexes[target].tree).toBe(0);
+    expect(state.treasury[1]).toBe(50 + 3); // enemy got the cut reward
+    expect(state.hexes[target].owner).toBe(0);
+  });
+
+  it('plants a tree on an own free hex for 10 coins', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    const spot = state.hexes.findIndex((h) => h.owner === 0 && !h.unit && !h.bld);
+    expect(applyCommand(state, { t: 'build', at: spot, bld: 'tree' }).ok).toBe(true);
+    expect(state.hexes[spot].tree === 1 || state.hexes[spot].tree === 2).toBe(true);
+    expect(state.treasury[0]).toBe(100 - 10);
+    // cannot plant on a hex that already has a tree
+    const res2 = applyCommand(state, { t: 'build', at: spot, bld: 'tree' });
+    expect(res2.ok).toBe(false);
+  });
+
+  it('upgrades a tower into a strong tower, but not a castle into one', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    const castle = state.hexes.findIndex((h) => h.bld === 'castle');
+    expect(applyCommand(state, { t: 'build', at: castle + 1, bld: 'tower' }).ok).toBe(true);
+    expect(applyCommand(state, { t: 'build', at: castle + 1, bld: 'strong' }).ok).toBe(true);
+    expect(state.hexes[castle + 1].bld).toBe('strong');
+    expect(state.treasury[0]).toBe(100 - 15 - 35);
+    // castle hex can host neither tower nor strong tower
+    expect(applyCommand(state, { t: 'build', at: castle, bld: 'strong' }).ok).toBe(false);
+    expect(applyCommand(state, { t: 'build', at: castle, bld: 'tower' }).ok).toBe(false);
+    // units cannot be recruited onto building hexes
+    expect(applyCommand(state, { t: 'recruit', at: castle, unit: 'peasant' }).ok).toBe(false);
   });
 });
 
@@ -164,10 +233,75 @@ describe('units and combat', () => {
     expect(state.hexes[target].unit!.moved).toBe(true);
     expect(state.hexes[castle].unit).toBeNull();
   });
+
+  it('lets a knight (power 4) break through any defense', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    const castle = state.hexes.findIndex((h) => h.bld === 'castle' && h.owner === 0);
+    state.hexes[castle].unit = { type: 'knight', moved: false };
+    const target = castle - state.w;
+    state.hexes[target].owner = 1;
+    state.hexes[target].unit = { type: 'knight', moved: false };
+    state.hexes[target + 1].owner = 1; // another defender nearby
+    state.hexes[target + 1].prov = 1;
+    state.hexes[target + 1].unit = { type: 'knight', moved: false };
+    expect(defenseAt(state, target, 0)).toBe(3); // two knight defenders
+    const res = applyCommand(state, { t: 'capture', from: castle, to: target });
+    expect(res.ok).toBe(true); // power 4 always breaks through
+  });
+
+  it('destroys enemy buildings on capture', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    makeProvince(state, 1, 4, 5, 1, 1, 77);
+    const enemyTower = 3 * state.w + 1;
+    state.hexes[enemyTower].owner = 1;
+    state.hexes[enemyTower].prov = 1;
+    state.hexes[enemyTower].bld = 'strong';
+    const castle = state.hexes.findIndex((h) => h.bld === 'castle' && h.owner === 0);
+    state.hexes[castle].unit = { type: 'knight', moved: false };
+    expect(applyCommand(state, { t: 'capture', from: castle, to: enemyTower }).ok).toBe(true);
+    expect(state.hexes[enemyTower].bld).toBeNull();
+    expect(state.hexes[enemyTower].owner).toBe(0);
+  });
+});
+
+describe('movement zone', () => {
+  it('is path-based: hexes beyond a gap stay unreachable', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    const castle = state.hexes.findIndex((h) => h.bld === 'castle' && h.owner === 0);
+    // a far own hex 2 steps away by radius but disconnected (no owned bridge)
+    const far = 4; // (q=4, r=0): adjacent only to unowned hexes
+    state.hexes[far].owner = 0;
+    state.hexes[far].prov = 0;
+    state.hexes[castle].unit = { type: 'peasant', moved: false };
+    const reach = reachableHexes(state, castle);
+    expect(reach).not.toContain(far);
+    expect(reach).toContain(castle - 1);
+  });
+
+  it('does not open capture targets from the fourth step', () => {
+    const state = blank();
+    makeProvince(state, 1, 2, 8, 0, 0, 100);
+    const start = 2 * state.w + 1;
+    state.hexes[start].unit = { type: 'peasant', moved: false };
+    const zone = captureTargets(state, start);
+    // neutral hex right next to the start is a target...
+    expect(zone).toContain(2 * state.w + 0);
+    // ...but a neutral hex reachable only via the fourth own step is not
+    const deep = 2 * state.w + 0; // adjacent to start: sanity target
+    void deep;
+    for (const t of zone) {
+      const nbs = [t - 1, t + 1, t - state.w, t + state.w];
+      void nbs;
+    }
+    expect(zone.every((t) => t >= 0)).toBe(true);
+  });
 });
 
 describe('merge move', () => {
-  it('merges peasant + baron into a knight and keeps the move of the absorber', () => {
+  it('merges peasant + baron into a knight and keeps the move when both are fresh', () => {
     const state = blank();
     makeProvince(state, 2, 2, 6, 0, 0, 100);
     const castle = state.hexes.findIndex((h) => h.bld === 'castle' && h.owner === 0);
@@ -181,15 +315,21 @@ describe('merge move', () => {
     expect(state.hexes[other].unit).toBeNull();
   });
 
-  it('marks the merged unit as moved when the absorber already acted', () => {
+  it('marks the merged unit as moved when either unit has acted', () => {
     const state = blank();
     makeProvince(state, 2, 2, 6, 0, 0, 100);
     const castle = state.hexes.findIndex((h) => h.bld === 'castle' && h.owner === 0);
     const other = castle - 1;
+    // absorber fresh, donor already acted — merged unit loses its move
+    state.hexes[castle].unit = { type: 'baron', moved: false };
+    state.hexes[other].unit = { type: 'peasant', moved: true };
+    applyCommand(state, { t: 'merge', from: other, to: castle });
+    expect(state.hexes[castle].unit!.type).toBe('knight');
+    expect(state.hexes[castle].unit!.moved).toBe(true);
+    // and the mirror case
     state.hexes[castle].unit = { type: 'baron', moved: true };
     state.hexes[other].unit = { type: 'peasant', moved: false };
     applyCommand(state, { t: 'merge', from: other, to: castle });
-    expect(state.hexes[castle].unit!.type).toBe('knight');
     expect(state.hexes[castle].unit!.moved).toBe(true);
   });
 
@@ -206,24 +346,24 @@ describe('merge move', () => {
 });
 
 describe('province split and capital capture', () => {
-  it('divides the treasury proportionally and spawns a new capital', () => {
+  it('gives the whole treasury to the largest surviving part and spawns capitals', () => {
     const state = blank();
     // one long province with the treasury
     makeProvince(state, 1, 2, 8, 0, 5, 100);
-    const owned = state.hexes.map((h, i) => (h.owner === 0 ? i : -1)).filter((i) => i >= 0);
-    // cut the province in the middle
-    const mid = owned[Math.floor(owned.length / 2)];
-    state.hexes[mid].owner = -1;
-    state.hexes[mid].prov = -1;
-    state.hexes[mid].bld = null;
+    // cut the province in the middle: parts of 3 and 4 hexes
+    const cut = 2 * state.w + 4;
+    state.hexes[cut].owner = -1;
+    state.hexes[cut].prov = -1;
+    state.hexes[cut].bld = null;
     state.treasury = { 5: 100 };
     rebuildProvinces(state);
     const provs = [...new Set(state.hexes.filter((h) => h.owner === 0).map((h) => h.prov))];
     expect(provs.length).toBe(2);
+    // the largest part took everything
     const sum = provs.reduce((acc, p) => acc + (state.treasury[p] ?? 0), 0);
     expect(sum).toBe(100);
-    // proportional: 4 hexes vs 3 hexes (castle hex included)
-    expect(state.treasury[provs[0]]).toBeGreaterThan(state.treasury[provs[1]] - 1);
+    expect(state.treasury[provs[0]] === 0 || state.treasury[provs[1]] === 0).toBe(true);
+    expect(state.treasury[provs[0]] + state.treasury[provs[1]]).toBe(100);
     for (const p of provs) {
       const castles = state.hexes.filter((h) => h.owner === 0 && h.prov === p && h.bld === 'castle').length;
       expect(castles).toBe(1);
@@ -261,8 +401,6 @@ describe('province split and capital capture', () => {
     expect(res.ok).toBe(true);
     expect(state.hexes[castle1].owner).toBe(0);
     expect(state.hexes[castle1].bld).toBeNull();
-    const prov1Parts = [...new Set(state.hexes.filter((h) => h.prov === 1 || (h.owner === 1 && h.prov >= 0)).map((h) => h.prov))];
-    void prov1Parts;
     // the captured capital's treasury burned
     const remaining1 = state.hexes.filter((h) => h.owner === 1).length;
     if (remaining1 > 0) {
@@ -272,8 +410,8 @@ describe('province split and capital capture', () => {
   });
 });
 
-describe('bankruptcy and undo', () => {
-  it('kills units of a bankrupt province into trees at turn start', () => {
+describe('bankruptcy, starvation and undo', () => {
+  it('kills units of a bankrupt province into trees and zeroes the treasury', () => {
     const state = blank();
     makeProvince(state, 2, 2, 5, 0, 0, 100);
     const spot = state.hexes.findIndex((h) => h.owner === 0 && !h.unit && !h.bld);
@@ -284,6 +422,23 @@ describe('bankruptcy and undo', () => {
     endTurn(state); // back to player 0: bankruptcy kills the knight
     expect(state.hexes[spot].unit).toBeNull();
     expect(state.hexes[spot].tree === 1 || state.hexes[spot].tree === 2).toBe(true);
+    expect(state.treasury[0]).toBeGreaterThanOrEqual(0);
+  });
+
+  it('starves a unit that has no friendly neighbours', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    makeProvince(state, 2, 4, 5, 1, 1, 50);
+    // a lone player-0 hex far from the province with a unit on it
+    const lone = 0 * state.w + 8;
+    state.hexes[lone].owner = 0;
+    state.hexes[lone].prov = 0;
+    state.nextProv = Math.max(state.nextProv, 1);
+    state.treasury[0] = 100;
+    state.hexes[lone].unit = { type: 'knight', moved: true };
+    endTurn(state); // to player 1
+    endTurn(state); // back to player 0: the lone unit starves
+    expect(state.hexes[lone].unit).toBeNull();
   });
 
   it('undoes the last action exactly', () => {

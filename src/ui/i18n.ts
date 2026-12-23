@@ -12,6 +12,7 @@ const STRINGS = {
     back: 'Back',
     start: 'Start game',
     players: 'Players',
+    bots: 'Bots',
     mapSize: 'Map size',
     difficulty: 'AI difficulty',
     fog: 'Fog of war',
@@ -39,8 +40,10 @@ const STRINGS = {
     farm: 'Farm',
     tower: 'Tower',
     strongTower: 'Strong tower',
+    tree: 'Tree (blocks income)',
     build: 'Build',
     recruit: 'Recruit',
+    buildHint: 'Pick an option, then click a highlighted hex. Units can also be dropped on red-border enemy hexes.',
     power: 'Power',
     defense: 'Defense',
     upkeep: 'Upkeep',
@@ -92,10 +95,10 @@ const STRINGS = {
     linkCopied: 'Link copied',
     howtoText: [
       'Goal: capture the capitals of all other players. A province is a connected group of hexes of one color with its own treasury.',
-      'Income: +1 per empty hex. Trees block income (+3 when chopped by a unit), farms give +4, towers cost 1, strong towers cost 6 per turn.',
-      'Units move up to 4 hexes inside their province, jump over own hexes to any border hex, and capture if their power is strictly greater than the defense of the target and all adjacent enemy hexes.',
-      'Any two units of a province can merge into one when the sum of their prices is 40 or less; if the absorbing unit has not acted yet, the merged unit keeps its move.',
-      'Build farms next to the capital or other farms, cover the border with towers and watch the treasury: a bankrupt province loses all its units.',
+      'Income: +1 per province hex (the capital included), a farm hex yields +5. Trees block income (+3 when cut by a unit), towers cost 1 and strong towers 6 per turn.',
+      'Units walk up to 4 hexes through their own province and capture an adjacent enemy or neutral hex when their power is strictly greater than the defense of the target and its adjacent enemy hexes — a knight always breaks through. From the panel a unit can also be placed straight onto a capturable border hex.',
+      'Two units of a province merge when the sum of their prices is 40 or less; the merged unit keeps its move only if neither of them has acted yet.',
+      'Build farms next to the capital or other farms, upgrade towers into strong towers, plant trees for 10 coins. A bankrupt province loses all its units, and a lone unit without friendly neighbours starves.',
     ],
     settingsSaved: 'Settings saved',
     game: 'Game',
@@ -124,6 +127,7 @@ const STRINGS = {
     back: 'Назад',
     start: 'Начать игру',
     players: 'Игроки',
+    bots: 'Боты',
     mapSize: 'Размер карты',
     difficulty: 'Сложность ИИ',
     fog: 'Туман войны',
@@ -151,8 +155,10 @@ const STRINGS = {
     farm: 'Ферма',
     tower: 'Башня',
     strongTower: 'Усиленная башня',
+    tree: 'Дерево (блокирует доход)',
     build: 'Строить',
     recruit: 'Нанять',
+    buildHint: 'Выберите вариант, затем кликните подсвеченный гекс. Юнитов можно ставить и на вражеские гексы у границы.',
     power: 'Сила',
     defense: 'Защита',
     upkeep: 'Содержание',
@@ -204,10 +210,10 @@ const STRINGS = {
     linkCopied: 'Ссылка скопирована',
     howtoText: [
       'Цель — захватить столицы всех остальных игроков. Провинция — связная группа гексов одного цвета со своей казной.',
-      'Доход: +1 за каждый пустой гекс. Деревья блокируют доход (+3 при срубке юнитом), фермы дают +4, башни содержатся за 1, усиленные — за 6 в ход.',
-      'Юнит ходит до 4 гексов по своей провинции, перепрыгивает через свои гексы к любому пограничному и захватывает гекс, если его сила строго больше защиты цели и всех соседних вражеских гексов.',
-      'Любые два юнита провинции объединяются в одного при сумме цен не более 40; если юнит, в которого влились, еще не ходил — объединенный юнит сохраняет право хода.',
-      'Стройте фермы рядом со столицей или другими фермами, прикрывайте границу башнями и следите за казной: банкрот убирает всех юнитов провинции.',
+      'Доход: +1 за каждый гекс провинции (столица тоже даёт +1), гекс с фермой даёт +5. Деревья блокируют доход (+3 за срубку юнитом), башня содержит за 1, усиленная — за 6 в ход.',
+      'Юнит проходит до 4 гексов по своей провинции (по пути) и захватывает соседний нейтральный или вражеский гекс, если его сила строго больше защиты цели и соседних вражеских гексов — рыцарь пробивает любую защиту. Из панели юнита можно сразу поставить на подсвеченный пограничный гекс.',
+      'Два юнита провинции объединяются при сумме цен не более 40; объединённый юнит сохраняет право хода, только если ещё не ходили оба.',
+      'Стройте фермы рядом со столицей или фермами, улучшайте башни до усиленных, сажайте деревья за 10 монет. Банкрот обнуляет казну и убирает всех юнитов провинции, а юнит без соседних своих гексов умирает от голода.',
     ],
     settingsSaved: 'Настройки сохранены',
     game: 'Игра',
@@ -256,8 +262,9 @@ export function unitName(type: 'peasant' | 'spearman' | 'baron' | 'knight'): str
   return t(type);
 }
 
-export function buildingName(type: 'farm' | 'tower' | 'strong'): string {
+export function buildingName(type: 'farm' | 'tower' | 'strong' | 'tree'): string {
   if (type === 'farm') return t('farm');
   if (type === 'tower') return t('tower');
+  if (type === 'tree') return t('tree');
   return t('strongTower');
 }

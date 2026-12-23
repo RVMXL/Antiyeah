@@ -90,28 +90,24 @@ export function rebuildProvinces(state: GameState): void {
     }
   }
 
-  // Distribute each old treasury across its new parts proportionally.
-  // The rounding remainder of an old province goes to its largest new part.
+  // Redistribute each old treasury the way the original game does: when a
+  // province was cut, the whole treasury goes to the largest surviving part;
+  // when provinces merged, each part carries its own treasury (they sum up);
+  // an extinct province's treasury is discarded (it burned with its capital).
   for (const opStr of Object.keys(oldTreasury)) {
     const op = Number(opStr);
     const total = oldTreasury[op] ?? 0;
-    const entries: Array<{ np: number; w: number; share: number }> = [];
+    if (total === 0) continue;
+    let winner: { np: number; w: number } | null = null;
     for (const c of comps) {
       const w = overlap[c.id][op] ?? 0;
-      if (w > 0) {
-        entries.push({ np: c.id, w, share: Math.floor((total * w) / Math.max(1, oldSize[op] ?? 1)) });
+      if (w <= 0) continue;
+      if (winner === null || w > winner.w || (w === winner.w && c.id < winner.np)) {
+        winner = { np: c.id, w };
       }
     }
-    if (entries.length === 0) continue; // extinct province: treasury is lost
-    let remainder = total - entries.reduce((acc, e) => acc + e.share, 0);
-    entries.sort((a, b) => b.w - a.w || a.np - b.np);
-    if (remainder > 0) {
-      entries[0].share += remainder;
-      remainder = 0;
-    }
-    for (const e of entries) {
-      newTreasury[e.np] = (newTreasury[e.np] ?? 0) + e.share;
-    }
+    if (winner === null) continue; // extinct province: treasury is lost
+    newTreasury[winner.np] = (newTreasury[winner.np] ?? 0) + total;
   }
 
   // Write fresh province ids into hexes.

@@ -131,6 +131,11 @@ body {
   cursor: default;
 }
 
+.hud-row.active {
+  border-color: rgba(90, 170, 255, 0.9);
+  background: rgba(90, 170, 255, 0.18);
+}
+
 .hud-panel {
   position: absolute;
   left: 12px;

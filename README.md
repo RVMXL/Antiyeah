@@ -8,23 +8,25 @@
 
 ## Features
 
-- **Canonical Antiyoy rules**: provinces with their own treasuries, income of +1 per empty hex, dynamic farm prices (`12 + 2N`), towers and strong towers, unit upkeep, bankruptcy that turns whole provinces' units into trees.
-- **Four unit ranks** — Peasant 1/1/10/-2, Spearman 2/2/20/-6, Baron 3/3/30/-18, Knight 4/3/40/-36 (power / defense / price / upkeep).
+- **Canonical Antiyoy rules**: provinces with their own treasuries, income of +1 per hex (a farm hex yields +5), dynamic farm prices (`12 + 2N`), towers and strong towers, unit upkeep, bankruptcy that zeroes the treasury and turns whole provinces' units into trees.
+- **Four unit ranks** — Peasant 1/1/10/-2, Spearman 2/2/20/-6, Baron 3/3/30/-18, Knight 4/3/40/-36 (power / defense / price / upkeep). A knight (power 4) breaks through any defense.
 - **Defense zones**: capitals and towers cover their hex and all six neighbours; a capture succeeds only when the attacker's power is strictly greater than the maximal defense on the target and all adjacent enemy hexes.
-- **Jump movement and Merge Move**: a unit moves up to 4 hexes through its own province and can strike any border hex directly; two units merge when the sum of their prices is 40 or less, and the merged unit keeps its move if the absorbing unit has not acted yet.
-- **Provinces that really behave like provinces**: merging sums the treasuries and removes the redundant capital, cutting a province divides the treasury proportionally and spawns a new capital in the cut-off part, capturing a capital burns its treasury.
-- **Trees with their own lifecycle**: palms settle near the water, pines cluster inland, they spread every turn, block income and pay +3 coins when chopped.
+- **Path movement and Merge Move**: a unit walks up to 4 hexes through its own province (BFS, not radius) and can strike an adjacent border hex; two units merge when the sum of their prices is 40 or less, and the merged unit keeps its move only if neither unit has acted yet.
+- **Province lifecycle like the original**: merging sums the treasuries and removes the redundant capital, cutting a province hands the whole treasury to the largest surviving part and spawns a new capital in the cut-off part, capturing a capital burns its treasury.
+- **Trees with their own lifecycle**: palms settle near the water (30%/turn next to a palm), pines cluster inland (20%/turn, two trees nearby), they block income and pay +3 coins when cut — by moving onto them, capturing them or recruiting straight on top of them. Trees can also be planted for 10 coins.
+- **Build & recruit from the province panel**: pick an option and click a highlighted hex; a unit can also be dropped directly onto a capturable enemy/neutral border hex (the original "build by attack").
 - **Skirmish vs AI**: 2–6 players, three map sizes, three difficulty levels and an optional fog of war.
+- **Multiplayer with separate players/bots settings**: the host sets the total seat count and how many of them are reserved for bots; empty human seats are played by the AI.
 - **Serverless multiplayer** over WebRTC (Trystero): public lobbies with decentralized signaling, private rooms by code or link (`?room=CODE`) and a LAN / Radmin VPN mode that exchanges SDP offers by copy/paste — no internet required at all.
 - **Undo** of any action inside the current turn, zoom and pan with mouse and touch, full **RU/EN localization**.
 
 ## How to play
 
 1. **Goal** — capture the capitals of all other players. A province is a connected group of hexes of one color with its own treasury.
-2. **Economy** — every empty hex brings +1 coin; trees block income (+3 when chopped by a unit), farms give +4, a tower costs 1 and a strong tower costs 6 per turn. A province whose treasury is negative at the start of its turn loses all of its units.
-3. **Movement** — a unit walks up to 4 hexes inside its province, jumps over own hexes to any border hex and captures a neutral or enemy hex if its power is strictly greater than the defense of the target and all adjacent enemy hexes. Capturing ends the unit's turn.
-4. **Merging** — click one unit, then a neighbour of the same province: if the sum of the prices is ≤ 40 they merge into a single stronger unit (10 → Peasant, 20 → Spearman, 30 → Baron, 40 → Knight).
-5. **Buildings** — farms must touch the capital or another farm; towers and strong towers are built anywhere on your land and defend the six neighbouring hexes.
+2. **Economy** — every province hex brings +1 coin (the capital hex included); a farm hex brings +5, trees block income (+3 when a unit cuts them), a tower costs 1 and a strong tower costs 6 per turn. A province whose treasury is negative at the start of its turn is zeroed out and loses all of its units.
+3. **Movement** — a unit walks up to 4 hexes inside its province (path distance, not radius) and captures a neutral or enemy hex adjacent to its route if its power is strictly greater than the defense of the target and all adjacent enemy hexes. Capturing ends the unit's turn; lone units without friendly neighbours starve.
+4. **Merging** — click one unit, then a neighbour of the same province: if the sum of the prices is ≤ 40 they merge into a single stronger unit (10 → Peasant, 20 → Spearman, 30 → Baron, 40 → Knight). The merged unit keeps its move only if neither unit has acted yet.
+5. **Buildings** — click any hex of your province to open the panel, pick an option, then click a highlighted hex: farms must touch the capital or another farm, towers stand anywhere on your land, strong towers can be built fresh or upgrade an existing tower, trees cost 10 coins. Units are recruited the same way — and can be dropped straight onto capturable enemy or neutral border hexes.
 
 Hotkeys: `U` — undo, `Enter` — end turn, `Esc` — deselect. Mouse: left click — select/act, drag — pan, wheel — zoom. Touch: tap — select, one-finger drag — pan, pinch — zoom.
 

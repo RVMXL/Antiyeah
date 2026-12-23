@@ -4,6 +4,27 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.1.0 — 2026-12-24
+
+### Fixed
+
+- Trees are now cut whenever a unit enters the hex — by moving within the province, capturing a neutral or enemy tree hex, or recruiting straight onto it (previously capturing left the tree standing).
+- The build panel is province-level like the original: pick an option and click a highlighted hex; it is no longer hidden on castles, trees or occupied hexes. A strong tower can be built fresh or upgrade an existing tower, trees can be planted for 10 coins.
+- Movement is path-based (up to 4 steps through the own province) instead of radius-based, so units no longer "teleport" across bays.
+- A knight (power 4) breaks through any defense, as in the original; other units still need strictly greater power.
+- Captured enemy buildings are torn down; capturing a capital still burns its treasury.
+- Farm hexes yield 5 coins (farm income + base coin) and the capital hex yields 1, matching the original economy.
+- Merge Move requires both units to be fresh: if either has acted, the merged unit loses its move.
+- A cut province hands its whole treasury to the largest surviving part (instead of a proportional split).
+- Provinces start with 10 coins and nobody earns income in the first round, like the original.
+- Lone units without friendly neighbouring hexes starve; bankrupt provinces are zeroed out before losing their units.
+- Trees expand once per round with the original spawn chances: palms near water next to a palm (30%), pines inland next to a pine with two trees nearby (20%).
+
+### Changed
+
+- Lobby settings now have separate "Players" and "Bots" controls; bot seats are reserved in the lobby list and never taken by joining humans.
+- The in-game help and README describe the corrected rules.
+
 ## 1.0.0 — 2026-12-24
 
 ### Features

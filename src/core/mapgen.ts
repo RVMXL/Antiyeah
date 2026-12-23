@@ -1,6 +1,7 @@
 import { START_MONEY, MAP_SIZES, type MapSize, type Difficulty } from './constants';
 import { Rng } from './rng';
 import { rebuildProvinces } from './provinces';
+import { provinceIncome } from './rules';
 import type { GameState, Hex, Player, PlayerKind, Terrain } from './types';
 
 export interface SkirmishSettings {
@@ -216,6 +217,15 @@ export function generateSkirmish(settings: SkirmishSettings): GameState {
   rebuildProvinces(state);
   // rebuildProvinces redistributes treasuries (starting money survives:
   // old province ids equal capital owners carry the starting treasury).
+  // First-round balance, like the original: nobody earns income on the very
+  // first round, so the income of every player except the first is subtracted
+  // right away — their first turn start will add it back.
+  for (let p = 1; p < settings.players; p++) {
+    const capIdx = state.hexes.findIndex((h) => h.owner === p && h.bld === 'castle');
+    if (capIdx < 0) continue;
+    const prov = state.hexes[capIdx].prov;
+    state.treasury[prov] = (state.treasury[prov] ?? START_MONEY) - provinceIncome(state, prov).total;
+  }
   return state;
 }
 

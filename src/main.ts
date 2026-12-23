@@ -1,17 +1,18 @@
 import './styles.css';
 import { Camera } from './render/camera';
 import { EMPTY_HIGHLIGHTS, Renderer, type Highlights } from './render/renderer';
-import { Hud } from './ui/hud';
+import { Hud, type Placement } from './ui/hud';
 import { Menu, randomCode, type MenuCallbacks } from './ui/menu';
 import { getLang, t } from './ui/i18n';
 import { LocalSession, LobbyRoom, NetSession, type BaseSession, type GameAd, type SessionListener } from './net/session';
 import { LanTransport, TrysteroTransport } from './net/transport';
 import { UNIT_STATS, type Difficulty, type MapSize } from './core/constants';
-import { captureTargets, reachableHexes } from './core/rules';
-import type { BuildingType, Command, GameState, UnitType } from './core/types';
+import { moveZone, neighbors, provinceHexes, recruitTargets } from './core/rules';
+import type { Command, GameState, UnitType } from './core/types';
 
 interface AppSettings {
   players: number;
+  bots: number;
   size: MapSize;
   difficulty: Difficulty;
   fog: boolean;
@@ -55,8 +56,7 @@ class App implements SessionListener, MenuCallbacks {
     this.hud = new Hud({
       undo: () => this.undo(),
       endTurn: () => this.endTurn(),
-      recruit: (at, unit) => this.recruit(at, unit),
-      build: (at, bld) => this.build(at, bld),
+      arm: (p) => this.arm(p),
       openMenu: () => this.backToMenu(),
     });
     this.menu = new Menu(this);
@@ -126,6 +126,7 @@ class App implements SessionListener, MenuCallbacks {
         started: ns.started,
         code: this.privateCode,
         isHost: ns.mode === 'host',
+        botSeats: ns.botSeats,
       });
     }
     if (this.menu.screen === 'lobby') {
@@ -164,15 +165,15 @@ class App implements SessionListener, MenuCallbacks {
     this.enterGame();
   }
 
-  hostPublic(name: string, players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
-    this.startHost({ name, players, size, difficulty, fog }, null);
+  hostPublic(name: string, players: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
+    this.startHost({ name, players, bots, size, difficulty, fog }, null);
   }
 
-  hostPrivate(code: string, players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
-    this.startHost({ name: 'Antiyeah', players, size, difficulty, fog }, code);
+  hostPrivate(code: string, players: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
+    this.startHost({ name: 'Antiyeah', players, bots, size, difficulty, fog }, code);
   }
 
-  private startHost(settings: { name: string; players: number; size: MapSize; difficulty: Difficulty; fog: boolean }, privateCode: string | null): void {
+  private startHost(settings: { name: string; players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean }, privateCode: string | null): void {
     this.teardownSession();
     const ns = new NetSession('host', settings, this);
     this.netSession = ns;
@@ -206,7 +207,7 @@ class App implements SessionListener, MenuCallbacks {
     this.teardownSession();
     this.lobby?.leave();
     this.lobby = null;
-    const ns = new NetSession('client', { players: ad.players, size: 'medium', difficulty: 'normal', fog: false }, this);
+    const ns = new NetSession('client', { players: ad.players, bots: 0, size: 'medium', difficulty: 'normal', fog: false }, this);
     this.netSession = ns;
     this.session = ns;
     const transport = new TrysteroTransport(ad.id);
@@ -219,7 +220,7 @@ class App implements SessionListener, MenuCallbacks {
 
   joinPrivate(code: string): void {
     this.teardownSession();
-    const ns = new NetSession('client', { players: 2, size: 'medium', difficulty: 'normal', fog: false }, this);
+    const ns = new NetSession('client', { players: 2, bots: 0, size: 'medium', difficulty: 'normal', fog: false }, this);
     this.netSession = ns;
     this.session = ns;
     this.privateCode = code;
@@ -314,7 +315,7 @@ class App implements SessionListener, MenuCallbacks {
 
   private async joinLanOffer(offer: string): Promise<void> {
     this.teardownSession();
-    const ns = new NetSession('client', { players: 2, size: 'medium', difficulty: 'normal', fog: false }, this);
+    const ns = new NetSession('client', { players: 2, bots: 0, size: 'medium', difficulty: 'normal', fog: false }, this);
     this.netSession = ns;
     this.session = ns;
     const lan = new LanTransport();
@@ -371,6 +372,7 @@ class App implements SessionListener, MenuCallbacks {
   endTurn(): void {
     if (!this.guardTurn()) return;
     this.selected = null;
+    this.disarm();
     this.hud.setSelected(null);
     this.runCommand({ t: 'end' });
     this.refreshHighlights();
@@ -382,10 +384,69 @@ class App implements SessionListener, MenuCallbacks {
     this.refreshHighlights();
   }
 
-  build(at: number, bld: 'farm' | 'tower' | 'strong'): void {
+  build(at: number, bld: 'farm' | 'tower' | 'strong' | 'tree'): void {
     if (!this.guardTurn()) return;
     this.runCommand({ t: 'build', at, bld });
     this.refreshHighlights();
+  }
+
+  /* --------------------------- placement mode ------------------------ */
+
+  private armed: Placement | null = null;
+
+  /** Pick a build/recruit row: valid hexes get highlighted, next click places. */
+  arm(p: Placement | null): void {
+    if (!this.guardTurn()) return;
+    this.armed = samePlacement(this.armed, p) ? null : p;
+    this.hud.setArmed(this.armed);
+    this.refreshHighlights();
+    const st = this.session?.state;
+    if (st) this.hud.refreshPanel(st);
+  }
+
+  private disarm(): void {
+    this.armed = null;
+    this.hud.setArmed(null);
+  }
+
+  private placementTargets(st: GameState, p: Placement): Set<number> {
+    const out = new Set<number>();
+    if (this.selected === null) return out;
+    const hex = st.hexes[this.selected];
+    if (hex.owner !== st.cur || hex.prov < 0) return out;
+    if (p.kind === 'unit') {
+      const cost = UNIT_STATS[p.unit].cost;
+      for (const t of recruitTargets(st, hex.prov, p.unit)) {
+        const th = st.hexes[t];
+        // Only mergeable own unit hexes are valid recruit spots.
+        if (th.owner === st.cur && th.unit && UNIT_STATS[th.unit.type].cost + cost > 40) continue;
+        out.add(t);
+      }
+      return out;
+    }
+    for (const i of provinceHexes(st, hex.prov)) {
+      const h = st.hexes[i];
+      if (p.bld === 'strong') {
+        // A strong tower is built on an empty hex or upgrades a tower.
+        if (!h.unit && !h.tree && (!h.bld || h.bld === 'tower')) out.add(i);
+      } else if (!h.unit && !h.bld && !h.tree) {
+        if (p.bld === 'farm') {
+          // A farm must stand next to an own castle or farm.
+          let ok = false;
+          for (const n of neighbors(st, i)) {
+            const nh = st.hexes[n];
+            if (nh.owner === st.cur && (nh.bld === 'castle' || nh.bld === 'farm')) {
+              ok = true;
+              break;
+            }
+          }
+          if (ok) out.add(i);
+        } else {
+          out.add(i);
+        }
+      }
+    }
+    return out;
   }
 
   /* ---------------------------- selection --------------------------- */
@@ -403,19 +464,28 @@ class App implements SessionListener, MenuCallbacks {
       capture: new Set(),
       merge: new Set(),
       chop: new Set(),
+      build: new Set(),
     };
-    if (hex.unit && hex.owner === st.cur && !hex.unit.moved) {
-      for (const r of reachableHexes(st, this.selected)) {
+    if (hex.owner !== st.cur) {
+      this.highlights = hl;
+      return;
+    }
+    if (this.armed) {
+      // Placement mode: valid spots for the armed build/recruit action.
+      hl.build = this.placementTargets(st, this.armed);
+    } else if (hex.unit && !hex.unit.moved) {
+      const mz = moveZone(st, this.selected);
+      for (const r of mz.own.keys()) {
         const rh = st.hexes[r];
         if (rh.unit) {
           const sum = UNIT_STATS[hex.unit.type].cost + UNIT_STATS[rh.unit.type].cost;
           if (sum <= 40) hl.merge.add(r);
-        } else if (!rh.bld || rh.bld === 'castle') {
+        } else if (!rh.bld) {
           if (rh.tree) hl.chop.add(r);
           else hl.reach.add(r);
         }
       }
-      for (const c of captureTargets(st, this.selected)) hl.capture.add(c);
+      for (const c of mz.targets) hl.capture.add(c);
     }
     this.highlights = hl;
   }
@@ -508,6 +578,7 @@ class App implements SessionListener, MenuCallbacks {
   }
 
   private deselect(): void {
+    this.disarm();
     this.selected = null;
     this.hud.setSelected(null);
     this.refreshHighlights();
@@ -526,6 +597,20 @@ class App implements SessionListener, MenuCallbacks {
     const i = this.pick(ev);
     if (i < 0) return;
     if (!this.session?.isMyTurn()) return;
+
+    // Execute the armed build/recruit action on a highlighted hex.
+    if (this.armed && this.highlights.build.has(i)) {
+      const a = this.armed;
+      this.disarm();
+      if (a.kind === 'unit') this.runCommand({ t: 'recruit', at: i, unit: a.unit });
+      else this.runCommand({ t: 'build', at: i, bld: a.bld });
+      this.refreshHighlights();
+      const cur = this.session?.state;
+      if (cur) this.hud.refreshPanel(cur);
+      return;
+    }
+    // Clicking outside the placement targets cancels the placement.
+    if (this.armed) this.disarm();
 
     // Act with the selected unit first.
     if (this.selected !== null && this.selected !== i) {
@@ -548,7 +633,7 @@ class App implements SessionListener, MenuCallbacks {
           return;
         }
         const dst = st.hexes[i];
-        if (this.highlights.reach.has(i) && !dst.unit && (!dst.bld || dst.bld === 'castle')) {
+        if (this.highlights.reach.has(i) && !dst.unit && !dst.bld) {
           this.deselect();
           this.runCommand({ t: 'move', from, to: i });
           return;
@@ -556,18 +641,9 @@ class App implements SessionListener, MenuCallbacks {
       }
     }
 
-    // Otherwise select a hex.
+    // Otherwise select a hex: any own hex opens the province panel.
     const hex = st.hexes[i];
-    if (hex.owner === st.cur && hex.unit && !hex.unit.moved) {
-      this.selected = i;
-      this.hud.setSelected(i);
-    } else if (
-      hex.owner === st.cur &&
-      !hex.unit &&
-      !hex.tree &&
-      hex.terrain === 'land' &&
-      (!hex.bld || hex.bld === 'castle')
-    ) {
+    if (hex.owner === st.cur) {
       this.selected = i;
       this.hud.setSelected(i);
     } else {
@@ -582,6 +658,14 @@ class App implements SessionListener, MenuCallbacks {
 
 const app = new App();
 void app;
+
+function samePlacement(a: Placement | null, b: Placement | null): boolean {
+  if (!a || !b) return false;
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'build' && b.kind === 'build') return a.bld === b.bld;
+  if (a.kind === 'unit' && b.kind === 'unit') return a.unit === b.unit;
+  return false;
+}
 
 // Read-only debug/testing hook (used by e2e checks and power users).
 (window as unknown as { __antiyeah: unknown }).__antiyeah = {

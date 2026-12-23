@@ -1,13 +1,17 @@
-import { BUILDING_STATS, UNIT_STATS, PLAYER_COLORS } from '../core/constants';
+import { BUILDING_STATS, PLANT_TREE_COST, UNIT_STATS, PLAYER_COLORS } from '../core/constants';
 import { farmPrice, provinceIncome, provinceHexes } from '../core/rules';
 import { buildingName, t, unitName } from './i18n';
-import type { BuildingType, GameState, UnitType } from '../core/types';
+import type { GameState, UnitType } from '../core/types';
+
+/** What the player is about to place after picking a row in the panel. */
+export type Placement =
+  | { kind: 'unit'; unit: UnitType }
+  | { kind: 'build'; bld: 'farm' | 'tower' | 'strong' | 'tree' };
 
 export interface HudActions {
   undo(): void;
   endTurn(): void;
-  recruit(at: number, unit: UnitType): void;
-  build(at: number, bld: 'farm' | 'tower' | 'strong'): void;
+  arm(p: Placement | null): void;
   openMenu(): void;
 }
 
@@ -27,6 +31,7 @@ export class Hud {
   private overlayButtons: HTMLElement;
   private actions: HudActions;
   private selected: number | null = null;
+  private armed: Placement | null = null;
 
   constructor(actions: HudActions) {
     this.actions = actions;
@@ -86,6 +91,10 @@ export class Hud {
     this.refreshPanel(null);
   }
 
+  setArmed(p: Placement | null): void {
+    this.armed = p;
+  }
+
   update(state: GameState, myPlayer: number | null): void {
     const cur = state.players[state.cur];
     const color = cur ? PLAYER_COLORS[cur.color % PLAYER_COLORS.length] : null;
@@ -128,60 +137,79 @@ export class Hud {
     }
     const hex = state.hexes[this.selected];
     const isMine = hex.owner === state.cur;
+    if (!isMine) {
+      this.panel.classList.add('hidden');
+      return;
+    }
     this.panel.classList.remove('hidden');
     this.panelBody.textContent = '';
 
     const price = (n: number): string => ` — ${n}`;
-    if (isMine && !hex.unit && !hex.tree && hex.terrain === 'land' && (!hex.bld || hex.bld === 'castle')) {
-      this.panelTitle.textContent = `${t('build')} / ${t('recruit')}`;
-      const prov = hex.prov;
-      const budget = state.treasury[prov] ?? 0;
-      const canBuild = !hex.bld;
-      const farm = farmPrice(provFarms(state, prov));
-      const buildRows: Array<{ label: string; cost: number; disabled: boolean; onClick: () => void }> = [
-        { label: buildingName('farm') + price(farm), cost: farm, disabled: budget < farm, onClick: () => this.actions.build(this.selected as number, 'farm') },
-        { label: buildingName('tower') + price(BUILDING_STATS.tower.cost), cost: BUILDING_STATS.tower.cost, disabled: budget < 15, onClick: () => this.actions.build(this.selected as number, 'tower') },
-        { label: buildingName('strong') + price(BUILDING_STATS.strong.cost), cost: BUILDING_STATS.strong.cost, disabled: budget < 35, onClick: () => this.actions.build(this.selected as number, 'strong') },
-      ];
-      if (canBuild) {
-        for (const r of buildRows) this.panelBody.append(this.actionRow(r));
-        this.panelBody.append(this.el('div', 'hud-sep'));
-      }
-      const units: UnitType[] = ['peasant', 'spearman', 'baron', 'knight'];
-      for (const u of units) {
-        const cost = UNIT_STATS[u].cost;
-        this.panelBody.append(
-          this.actionRow({
-            label: `${unitName(u)}${price(cost)}`,
-            cost,
-            disabled: budget < cost,
-            onClick: () => this.actions.recruit(this.selected as number, u),
-          }),
-        );
-      }
-    } else if (isMine && hex.unit) {
+    const prov = hex.prov;
+    const budget = state.treasury[prov] ?? 0;
+
+    // Standing unit info comes first.
+    if (hex.unit) {
       const u = hex.unit;
-      this.panelTitle.textContent = unitName(u.type);
       const s = UNIT_STATS[u.type];
+      this.panelTitle.textContent = unitName(u.type);
       this.panelBody.append(
         this.infoRow(`${t('power')}: ${s.power}`),
         this.infoRow(`${t('defense')}: ${s.defense}`),
         this.infoRow(`${t('upkeep')}: ${s.upkeep}`),
-        this.infoRow(t('unitHint')),
+        this.el('div', 'hud-sep'),
       );
     } else {
-      this.panel.classList.add('hidden');
+      this.panelTitle.textContent = `${t('build')} / ${t('recruit')}`;
     }
+
+    // Province-level build rows: pick one, then click a highlighted hex.
+    const farm = farmPrice(provFarms(state, prov));
+    const buildRows: Array<{ label: string; cost: number; p: Placement; disabled: boolean }> = [
+      { label: buildingName('farm') + price(farm), cost: farm, p: { kind: 'build', bld: 'farm' }, disabled: budget < farm },
+      { label: buildingName('tower') + price(BUILDING_STATS.tower.cost), cost: BUILDING_STATS.tower.cost, p: { kind: 'build', bld: 'tower' }, disabled: budget < BUILDING_STATS.tower.cost },
+      { label: buildingName('strong') + price(BUILDING_STATS.strong.cost), cost: BUILDING_STATS.strong.cost, p: { kind: 'build', bld: 'strong' }, disabled: budget < BUILDING_STATS.strong.cost },
+      { label: buildingName('tree') + price(PLANT_TREE_COST), cost: PLANT_TREE_COST, p: { kind: 'build', bld: 'tree' }, disabled: budget < PLANT_TREE_COST },
+    ];
+    for (const r of buildRows) {
+      this.panelBody.append(this.actionRow(r, this.armedActive(r.p), () => this.actions.arm(r.p)));
+    }
+    this.panelBody.append(this.el('div', 'hud-sep'));
+
+    const units: UnitType[] = ['peasant', 'spearman', 'baron', 'knight'];
+    for (const u of units) {
+      const cost = UNIT_STATS[u].cost;
+      this.panelBody.append(
+        this.actionRow(
+          { label: `${unitName(u)}${price(cost)}`, cost, disabled: budget < cost },
+          this.armedActive({ kind: 'unit', unit: u }),
+          () => this.actions.arm({ kind: 'unit', unit: u }),
+        ),
+      );
+    }
+    this.panelBody.append(this.infoRow(t('buildHint')));
   }
 
-  private actionRow(r: { label: string; cost: number; disabled: boolean; onClick: () => void }): HTMLButtonElement {
+  private armedActive(p: Placement): boolean {
+    if (!this.armed) return false;
+    if (p.kind !== this.armed.kind) return false;
+    if (p.kind === 'build' && this.armed.kind === 'build') return p.bld === this.armed.bld;
+    if (p.kind === 'unit' && this.armed.kind === 'unit') return p.unit === this.armed.unit;
+    return false;
+  }
+
+  private actionRow(
+    r: { label: string; cost: number; disabled: boolean; p?: Placement },
+    active: boolean,
+    onClick?: () => void,
+  ): HTMLButtonElement {
     const b = document.createElement('button');
-    b.className = 'hud-row' + (r.disabled ? ' disabled' : '');
+    b.className = 'hud-row' + (r.disabled ? ' disabled' : '') + (active ? ' active' : '');
     b.textContent = r.label;
     b.disabled = r.disabled;
     b.addEventListener('click', (ev) => {
       ev.stopPropagation();
-      r.onClick();
+      if (onClick) onClick();
     });
     return b;
   }

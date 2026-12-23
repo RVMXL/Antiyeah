@@ -4,9 +4,9 @@ import type { GameAd, LobbyRoom } from '../net/session';
 
 export interface MenuCallbacks {
   startSkirmish(players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
-  hostPublic(name: string, players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
+  hostPublic(name: string, players: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
   joinPublic(ad: GameAd): void;
-  hostPrivate(code: string, players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
+  hostPrivate(code: string, players: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
   joinPrivate(code: string): void;
   refreshLobby(): void;
   startMpGame(): void;
@@ -21,7 +21,15 @@ export class Menu {
   screen: Screen = 'main';
   private prefillCode: string | null = null;
   private lobbyRoom: LobbyRoom | null = null;
-  private lobbyNet: { seats: Array<string | null>; names: string[]; mySeat: number; started: boolean; code: string; isHost: boolean } | null = null;
+  private lobbyNet: {
+    seats: Array<string | null>;
+    names: string[];
+    mySeat: number;
+    started: boolean;
+    code: string;
+    isHost: boolean;
+    botSeats: boolean[];
+  } | null = null;
 
   constructor(cb: MenuCallbacks) {
     this.cb = cb;
@@ -82,20 +90,41 @@ export class Menu {
     return s;
   }
 
-  private settingsForm(initial: { players: number; size: MapSize; difficulty: Difficulty; fog: boolean }): {
-    box: HTMLElement;
-    get: () => { players: number; size: MapSize; difficulty: Difficulty; fog: boolean };
-  } {
+  private settingsForm(
+    initial: { players: number; bots?: number; size: MapSize; difficulty: Difficulty; fog: boolean },
+    withBots: boolean,
+  ): { box: HTMLElement; get: () => { players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean } } {
     const box = document.createElement('div');
     box.className = 'menu-form';
-    const get = { players: initial.players, size: initial.size, difficulty: initial.difficulty, fog: initial.fog };
+    const get = {
+      players: initial.players,
+      bots: Math.max(0, Math.min(initial.bots ?? initial.players - 1, initial.players - 1)),
+      size: initial.size,
+      difficulty: initial.difficulty,
+      fog: initial.fog,
+    };
+    const botsSel = this.select([], String(get.bots), (v) => (get.bots = Number(v)));
+    const refreshBots = (): void => {
+      botsSel.textContent = '';
+      for (let b = 0; b <= get.players - 1; b++) {
+        const opt = document.createElement('option');
+        opt.value = String(b);
+        opt.textContent = String(b);
+        if (b === get.bots) opt.selected = true;
+        botsSel.append(opt);
+      }
+    };
     const playersSel = this.select(
       Array.from({ length: MAX_PLAYERS - 1 }, (_, i) => ({
         v: String(i + 2),
         label: String(i + 2),
       })),
       String(initial.players),
-      (v) => (get.players = Number(v)),
+      (v) => {
+        get.players = Number(v);
+        get.bots = Math.min(get.bots, get.players - 1);
+        refreshBots();
+      },
     );
     const sizeSel = this.select(
       (Object.keys(MAP_SIZES) as MapSize[]).map((k) => ({ v: k, label: t(k) })),
@@ -115,7 +144,12 @@ export class Menu {
       initial.fog ? 'on' : 'off',
       (v) => (get.fog = v === 'on'),
     );
-    box.append(this.row(t('players'), playersSel), this.row(t('mapSize'), sizeSel), this.row(t('difficulty'), diffSel), this.row(t('fog'), fogSel));
+    box.append(this.row(t('players'), playersSel));
+    if (withBots) {
+      refreshBots();
+      box.append(this.row(t('bots'), botsSel));
+    }
+    box.append(this.row(t('mapSize'), sizeSel), this.row(t('difficulty'), diffSel), this.row(t('fog'), fogSel));
     return { box, get: () => ({ ...get }) };
   }
 
@@ -208,7 +242,7 @@ export class Menu {
     this.open('mp-host', prefillCode);
   }
 
-  hostLanCreate: ((s: { players: number; size: MapSize; difficulty: Difficulty; fog: boolean }) => void) | null = null;
+  hostLanCreate: ((s: { players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean }) => void) | null = null;
   hostLanAccept: ((answer: string) => void) | null = null;
 
   private renderMain(card: HTMLElement): void {
@@ -223,14 +257,14 @@ export class Menu {
     card.append(stack);
     const ver = document.createElement('div');
     ver.className = 'menu-footer';
-    ver.textContent = 'v1.0.0 — Apache-2.0 © 2026 RVMXL';
+    ver.textContent = 'v1.1.0 — Apache-2.0 © 2026 RVMXL';
     card.append(ver);
   }
 
   private renderSkirmish(card: HTMLElement): void {
     card.append(this.title(t('skirmish')));
     const saved = loadSettings();
-    const { box, get } = this.settingsForm(saved);
+    const { box, get } = this.settingsForm(saved, false);
     card.append(box);
     const stack = document.createElement('div');
     stack.className = 'menu-stack';
@@ -284,7 +318,7 @@ export class Menu {
     const saved = loadSettings();
     const nameInput = this.input(t('mpName'), 'Antiyeah');
     const codeInput = this.input(t('mpCode'), this.prefillCode ?? randomCode());
-    const { box, get } = this.settingsForm(saved);
+    const { box, get } = this.settingsForm(saved, true);
     card.append(this.row(t('mpName'), nameInput), box);
     if (this.hostMode === 'private') {
       card.append(this.row(t('mpCode'), codeInput));
@@ -298,9 +332,9 @@ export class Menu {
           const s = get();
           saveSettings(s);
           if (this.hostMode === 'private') {
-            this.cb.hostPrivate(codeInput.value.trim().toUpperCase() || randomCode(), s.players, s.size, s.difficulty, s.fog);
+            this.cb.hostPrivate(codeInput.value.trim().toUpperCase() || randomCode(), s.players, s.bots, s.size, s.difficulty, s.fog);
           } else {
-            this.cb.hostPublic(nameInput.value.trim() || 'Antiyeah', s.players, s.size, s.difficulty, s.fog);
+            this.cb.hostPublic(nameInput.value.trim() || 'Antiyeah', s.players, s.bots, s.size, s.difficulty, s.fog);
           }
         },
         'menu-btn primary',
@@ -362,7 +396,7 @@ export class Menu {
     help.className = 'menu-note';
     help.textContent = t('mpLanHelp');
     const saved = loadSettings();
-    const { box, get } = this.settingsForm(saved);
+    const { box, get } = this.settingsForm(saved, true);
     const myOffer = document.createElement('textarea');
     myOffer.className = 'menu-area';
     myOffer.readOnly = true;
@@ -417,11 +451,14 @@ export class Menu {
         const rowEl = document.createElement('div');
         rowEl.className = 'menu-seat';
         let who = t('openSeat');
-        if (info.seats[i] !== null || info.names[i]) {
+        if (info.botSeats[i]) {
+          who = t('bots');
+        } else if (info.seats[i] !== null || info.names[i]) {
           who = info.names[i] || `P${i + 1}`;
         }
         const marks: string[] = [];
-        if (i === info.mySeat) marks.push(`(${t('you')})`);
+        if (info.botSeats[i]) marks.push(`(${t('bots')})`);
+        if (i === info.mySeat && !info.botSeats[i]) marks.push(`(${t('you')})`);
         if (i === 0 && info.isHost) marks.push(t('host'));
         rowEl.textContent = `${t('seat')} ${i + 1}: ${who} ${marks.join(' ')}`;
         list.append(rowEl);
@@ -500,17 +537,20 @@ function fallbackCopy(text: string): void {
   ta.remove();
 }
 
-export function loadSettings(): { players: number; size: MapSize; difficulty: Difficulty; fog: boolean } {
+export function loadSettings(): { players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean } {
   try {
     const raw = localStorage.getItem('antiyeah.settings');
-    if (raw) return JSON.parse(raw) as { players: number; size: MapSize; difficulty: Difficulty; fog: boolean };
+    if (raw) {
+      const s = JSON.parse(raw) as { players: number; bots?: number; size: MapSize; difficulty: Difficulty; fog: boolean };
+      return { players: s.players, bots: s.bots ?? s.players - 1, size: s.size, difficulty: s.difficulty, fog: s.fog };
+    }
   } catch {
     /* ignore */
   }
-  return { players: 2, size: 'medium', difficulty: 'normal', fog: false };
+  return { players: 2, bots: 1, size: 'medium', difficulty: 'normal', fog: false };
 }
 
-export function saveSettings(s: { players: number; size: MapSize; difficulty: Difficulty; fog: boolean }): void {
+export function saveSettings(s: { players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean }): void {
   localStorage.setItem('antiyeah.settings', JSON.stringify(s));
 }
 

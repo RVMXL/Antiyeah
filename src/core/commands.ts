@@ -1,5 +1,5 @@
-import { BUILDING_STATS, COST_TO_UNIT, UNIT_STATS } from './constants';
-import { farmPrice, defenseAt, neighbors, reachableHexes, endTurn, undoLast, snapshot, provinceHexes } from './rules';
+import { BUILDING_STATS, COST_TO_UNIT, PLANT_TREE_COST, UNIT_STATS } from './constants';
+import { canAttack, farmPrice, moveZone, neighbors, endTurn, undoLast, snapshot, provinceHexes } from './rules';
 import { rebuildProvinces } from './provinces';
 import type { Command, GameState, UnitType } from './types';
 
@@ -27,11 +27,8 @@ export function applyCommand(state: GameState, cmd: Command, opts?: { noUndo?: b
   return res;
 }
 
-function powerOf(type: UnitType): number {
-  return UNIT_STATS[type].power;
-}
-
 function execCommand(state: GameState, cmd: Command, opts?: { noUndo?: boolean }): ApplyResult {
+  void opts;
   switch (cmd.t) {
     case 'move':
       return tryMove(state, cmd.from, cmd.to);
@@ -55,21 +52,28 @@ function execCommand(state: GameState, cmd: Command, opts?: { noUndo?: boolean }
   }
 }
 
+/** Chop reward goes to the province owning the hex at that moment. */
+function payTreeReward(state: GameState, provId: number | null): void {
+  if (provId === null || provId < 0) return;
+  state.treasury[provId] = (state.treasury[provId] ?? 0) + 3;
+}
+
 function tryMove(state: GameState, from: number, to: number): ApplyResult {
   const src = state.hexes[from];
   const dst = state.hexes[to];
   if (!src.unit || src.unit.moved) return { ok: false, err: 'unit cannot move' };
   if (dst.owner !== src.owner || dst.prov !== src.prov) return { ok: false, err: 'not own province' };
-  // Units may share a hex with the capital, but not with other buildings.
-  if (dst.unit || (dst.bld && dst.bld !== 'castle')) return { ok: false, err: 'destination busy' };
-  if (reachableHexes(state, from).indexOf(to) < 0) return { ok: false, err: 'out of range' };
+  // Units never share a hex with a building (the capital included).
+  if (dst.unit || dst.bld) return { ok: false, err: 'destination busy' };
+  const zone = moveZone(state, from);
+  if (!zone.own.has(to)) return { ok: false, err: 'out of range' };
   const unit = src.unit;
   src.unit = null;
   dst.unit = { type: unit.type, moved: true };
   if (dst.tree) {
-    // Moving onto an own-province tree hex chops it for +3 coins.
+    // Entering an own-province tree hex cuts it for a reward.
     dst.tree = 0;
-    state.treasury[src.prov] = (state.treasury[src.prov] ?? 0) + 3;
+    payTreeReward(state, src.prov);
   }
   return { ok: true };
 }
@@ -79,16 +83,22 @@ function tryChop(state: GameState, from: number, to: number): ApplyResult {
   const dst = state.hexes[to];
   if (!src.unit || src.unit.moved) return { ok: false, err: 'unit cannot act' };
   if (dst.owner !== src.owner || dst.prov !== src.prov) return { ok: false, err: 'not own province' };
-  if (!dst.tree || dst.unit) return { ok: false, err: 'no free tree' };
-  if (reachableHexes(state, from).indexOf(to) < 0) return { ok: false, err: 'out of range' };
+  if (!dst.tree || dst.unit || dst.bld) return { ok: false, err: 'no free tree' };
+  const zone = moveZone(state, from);
+  if (!zone.own.has(to)) return { ok: false, err: 'out of range' };
   const unit = src.unit;
   src.unit = null;
   dst.unit = { type: unit.type, moved: true };
   dst.tree = 0;
-  state.treasury[src.prov] = (state.treasury[src.prov] ?? 0) + 3;
+  payTreeReward(state, src.prov);
   return { ok: true };
 }
 
+/**
+ * A unit entering an enemy or neutral hex: the tree is cut (the reward goes
+ * to the province that owned the hex, if any), enemy buildings are torn down,
+ * a captured capital burns its province treasury.
+ */
 function tryCapture(state: GameState, from: number, to: number): ApplyResult {
   const src = state.hexes[from];
   const dst = state.hexes[to];
@@ -96,30 +106,26 @@ function tryCapture(state: GameState, from: number, to: number): ApplyResult {
   if (dst.terrain !== 'land') return { ok: false, err: 'cannot capture water' };
   if (dst.owner === src.owner) return { ok: false, err: 'own hex' };
   const player = src.owner;
-  const power = powerOf(src.unit.type);
-  if (power <= defenseAt(state, to, player)) return { ok: false, err: 'defense too strong' };
-  // The target must be adjacent to an own hex within the unit's reach.
-  const reach = new Set(reachableHexes(state, from));
-  let adjacent = false;
-  for (const b of reach) {
-    if (neighbors(state, b).indexOf(to) >= 0) {
-      adjacent = true;
-      break;
-    }
-  }
-  if (!adjacent) return { ok: false, err: 'target out of reach' };
+  const power = UNIT_STATS[src.unit.type].power;
+  if (!canAttack(state, to, player, power)) return { ok: false, err: 'defense too strong' };
+  const zone = moveZone(state, from);
+  if (zone.targets.indexOf(to) < 0) return { ok: false, err: 'target out of reach' };
 
+  // The tree reward is paid before the ownership changes (original order).
+  const rewardProv = dst.tree && dst.owner >= 0 ? dst.prov : null;
   const burnedProv = dst.owner >= 0 && dst.bld === 'castle' ? dst.prov : null;
   const moving = src.unit;
   src.unit = null;
   dst.unit = { type: moving.type, moved: true };
-  dst.owner = player;
+  payTreeReward(state, rewardProv);
+  dst.tree = 0;
   if (burnedProv !== null) {
     // Capturing a capital destroys it and burns the whole treasury of
     // its province; if the province survives, a new capital spawns.
-    dst.bld = null;
     state.treasury[burnedProv] = 0;
   }
+  dst.bld = null;
+  dst.owner = player;
   rebuildProvinces(state);
   return { ok: true };
 }
@@ -133,44 +139,107 @@ function tryMerge(state: GameState, from: number, to: number): ApplyResult {
   if (sum > 40) return { ok: false, err: 'cost budget exceeded' };
   const targetType = COST_TO_UNIT[sum];
   if (!targetType) return { ok: false, err: 'cannot merge' };
-  if (reachableHexes(state, from).indexOf(to) < 0) return { ok: false, err: 'out of range' };
-  // Merge Move: the resulting unit keeps its move if the absorbing unit
-  // has not acted this turn yet.
-  const keepsMove = !dst.unit.moved;
+  const zone = moveZone(state, from);
+  if (!zone.own.has(to)) return { ok: false, err: 'out of range' };
+  // Merge Move: the resulting unit keeps its move only when BOTH units
+  // have not acted this turn yet (original rule).
+  const keepsMove = !src.unit.moved && !dst.unit.moved;
   src.unit = null;
   dst.unit = { type: targetType, moved: !keepsMove };
   return { ok: true };
 }
 
+/**
+ * Recruit a unit. On an own hex it spawns (cutting a tree for a reward) or
+ * merges with the standing unit. On an enemy or neutral hex adjacent to the
+ * province it captures the hex outright (original "unit built by attack"):
+ * the spawned unit counts as moved.
+ */
 function tryRecruit(state: GameState, at: number, unit: UnitType): ApplyResult {
   const hex = state.hexes[at];
-  if (hex.owner < 0) return { ok: false, err: 'not own hex' };
-  // Recruit on any free own hex, including the capital hex itself.
-  if (hex.unit || hex.tree || (hex.bld && hex.bld !== 'castle')) return { ok: false, err: 'hex busy' };
-  const prov = hex.prov;
+  if (hex.terrain !== 'land') return { ok: false, err: 'land required' };
   const cost = UNIT_STATS[unit].cost;
+
+  if (hex.owner === state.cur) {
+    // Own hex: any free hex, tree hex or mergeable unit hex, never a building.
+    if (hex.bld) return { ok: false, err: 'hex busy' };
+    const prov = hex.prov;
+    if ((state.treasury[prov] ?? 0) < cost) return { ok: false, err: 'not enough coins' };
+    if (hex.unit) {
+      // Merging a freshly recruited unit into the standing one.
+      const sum = UNIT_STATS[hex.unit.type].cost + cost;
+      const targetType = COST_TO_UNIT[sum];
+      if (!targetType) return { ok: false, err: 'cannot merge' };
+      state.treasury[prov] -= cost;
+      hex.unit = { type: targetType, moved: hex.unit.moved };
+      return { ok: true };
+    }
+    state.treasury[prov] -= cost;
+    if (hex.tree) payTreeReward(state, prov);
+    hex.tree = 0;
+    hex.unit = { type: unit, moved: true };
+    return { ok: true };
+  }
+
+  // Capture-recruit on an enemy or neutral hex next to the province.
+  let prov: number | null = null;
+  for (const n of neighbors(state, at)) {
+    const nh = state.hexes[n];
+    if (nh.owner === state.cur && nh.prov >= 0) {
+      prov = nh.prov;
+      break;
+    }
+  }
+  if (prov === null) return { ok: false, err: 'not adjacent to your province' };
+  const power = UNIT_STATS[unit].power;
+  if (!canAttack(state, at, state.cur, power)) return { ok: false, err: 'defense too strong' };
   if ((state.treasury[prov] ?? 0) < cost) return { ok: false, err: 'not enough coins' };
   state.treasury[prov] -= cost;
+  const rewardProv = hex.tree && hex.owner >= 0 ? hex.prov : null;
+  const burnedProv = hex.owner >= 0 && hex.bld === 'castle' ? hex.prov : null;
+  payTreeReward(state, rewardProv);
+  if (burnedProv !== null) state.treasury[burnedProv] = 0;
+  hex.tree = 0;
+  hex.bld = null;
   hex.unit = { type: unit, moved: true };
+  hex.owner = state.cur;
+  rebuildProvinces(state);
   return { ok: true };
 }
 
-function tryBuild(state: GameState, at: number, bld: 'farm' | 'tower' | 'strong'): ApplyResult {
+function tryBuild(state: GameState, at: number, bld: 'farm' | 'tower' | 'strong' | 'tree'): ApplyResult {
   const hex = state.hexes[at];
-  if (hex.owner < 0) return { ok: false, err: 'not own hex' };
-  if (hex.unit || hex.bld || hex.tree) return { ok: false, err: 'hex busy' };
+  if (hex.owner !== state.cur) return { ok: false, err: 'not own hex' };
   const prov = hex.prov;
-  let cost = BUILDING_STATS[bld].cost;
+  const cost =
+    bld === 'tree' ? PLANT_TREE_COST : bld === 'farm' ? farmPrice(farmsCount(state, prov)) : BUILDING_STATS[bld].cost;
+  if ((state.treasury[prov] ?? 0) < cost) return { ok: false, err: 'not enough coins' };
+
+  if (bld === 'tree') {
+    if (hex.unit || hex.bld || hex.tree) return { ok: false, err: 'hex busy' };
+    state.treasury[prov] -= cost;
+    hex.tree = neighbors(state, at).some((n) => state.hexes[n].terrain === 'water') ? 1 : 2;
+    return { ok: true };
+  }
+
+  if (bld === 'strong') {
+    // A strong tower may be built on an empty hex or upgrade an existing tower.
+    if (hex.unit || hex.tree) return { ok: false, err: 'hex busy' };
+    if (hex.bld && hex.bld !== 'tower') return { ok: false, err: 'hex busy' };
+    state.treasury[prov] -= cost;
+    hex.bld = 'strong';
+    return { ok: true };
+  }
+
+  if (hex.unit || hex.bld || hex.tree) return { ok: false, err: 'hex busy' };
   if (bld === 'farm') {
-    cost = farmPrice(farmsCount(state, prov));
-    // A farm must be built next to the capital or another farm.
+    // A farm must stand next to an own castle or farm (same owner, any province).
     const okSpot = neighbors(state, at).some((n) => {
-      const b = state.hexes[n].bld;
-      return b === 'castle' || b === 'farm';
+      const nh = state.hexes[n];
+      return nh.owner === state.cur && (nh.bld === 'castle' || nh.bld === 'farm');
     });
     if (!okSpot) return { ok: false, err: 'farm must be adjacent to castle or farm' };
   }
-  if ((state.treasury[prov] ?? 0) < cost) return { ok: false, err: 'not enough coins' };
   state.treasury[prov] -= cost;
   hex.bld = bld;
   return { ok: true };

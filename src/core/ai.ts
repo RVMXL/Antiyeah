@@ -1,5 +1,5 @@
 import { UNIT_STATS, BUILDING_STATS, type Difficulty } from './constants';
-import { captureTargets, neighbors, provinceIncome, provinceHexes, distance, farmPrice } from './rules';
+import { captureTargets, moveZone, neighbors, provinceIncome, provinceHexes, distance, farmPrice } from './rules';
 import type { Command, GameState, UnitType } from './types';
 
 /**
@@ -27,7 +27,7 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
     if (hexList.length === 0) continue;
 
     const unitSpots = hexList.filter(
-      (h) => !state.hexes[h].unit && !state.hexes[h].tree && (!state.hexes[h].bld || state.hexes[h].bld === 'castle'),
+      (h) => !state.hexes[h].unit && !state.hexes[h].tree && !state.hexes[h].bld,
     );
     const emptyHexes = unitSpots.filter((h) => !state.hexes[h].bld);
     const borderEmpty = unitSpots.filter((h) =>
@@ -153,7 +153,7 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
         if (!ub || ub.moved) continue;
         const sum = UNIT_STATS[ua.type].cost + UNIT_STATS[ub.type].cost;
         if (sum > 40) continue;
-        if (distance(state, a, b) > 4) continue;
+        if (!moveZone(state, a).own.has(b)) continue;
         const targetType: UnitType = sum >= 40 ? 'knight' : sum >= 30 ? 'baron' : sum >= 20 ? 'spearman' : 'peasant';
         const enemyNear = neighbors(state, b).some((n) => {
           const nh = state.hexes[n];

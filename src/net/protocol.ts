@@ -89,6 +89,8 @@ export function deserializeState(s: SerializedState): GameState {
 
 export interface LobbySettings {
   players: number;
+  /** AI seats among the players; the rest are for humans. */
+  bots: number;
   size: 'small' | 'medium' | 'large';
   difficulty: 'easy' | 'normal' | 'hard';
   fog: boolean;

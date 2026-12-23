@@ -57,6 +57,6 @@ export type Command =
   | { t: 'capture'; from: number; to: number }
   | { t: 'merge'; from: number; to: number }
   | { t: 'recruit'; at: number; unit: UnitType }
-  | { t: 'build'; at: number; bld: 'farm' | 'tower' | 'strong' }
+  | { t: 'build'; at: number; bld: 'farm' | 'tower' | 'strong' | 'tree' }
   | { t: 'undo' }
   | { t: 'end' };
