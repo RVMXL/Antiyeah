@@ -3,7 +3,7 @@ import { getLang, setLang, t, tArr, type Lang } from './i18n';
 import type { GameAd, LobbyRoom } from '../net/session';
 
 export interface MenuCallbacks {
-  startSkirmish(players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
+  startSkirmish(bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
   hostPublic(name: string, players: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
   joinPublic(ad: GameAd): void;
   hostPrivate(code: string, players: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
@@ -92,27 +92,16 @@ export class Menu {
 
   private settingsForm(
     initial: { players: number; bots?: number; size: MapSize; difficulty: Difficulty; fog: boolean },
-    withBots: boolean,
+    mode: 'mp' | 'skirmish',
   ): { box: HTMLElement; get: () => { players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean } } {
     const box = document.createElement('div');
     box.className = 'menu-form';
     const get = {
       players: initial.players,
-      bots: Math.max(0, Math.min(initial.bots ?? initial.players - 1, initial.players - 1)),
+      bots: Math.max(mode === 'skirmish' ? 1 : 0, Math.min(initial.bots ?? 1, MAX_PLAYERS - 1)),
       size: initial.size,
       difficulty: initial.difficulty,
       fog: initial.fog,
-    };
-    const botsSel = this.select([], String(get.bots), (v) => (get.bots = Number(v)));
-    const refreshBots = (): void => {
-      botsSel.textContent = '';
-      for (let b = 0; b <= get.players - 1; b++) {
-        const opt = document.createElement('option');
-        opt.value = String(b);
-        opt.textContent = String(b);
-        if (b === get.bots) opt.selected = true;
-        botsSel.append(opt);
-      }
     };
     const playersSel = this.select(
       Array.from({ length: MAX_PLAYERS - 1 }, (_, i) => ({
@@ -122,8 +111,23 @@ export class Menu {
       String(initial.players),
       (v) => {
         get.players = Number(v);
-        get.bots = Math.min(get.bots, get.players - 1);
-        refreshBots();
+        if (get.bots > get.players - 1) {
+          get.bots = get.players - 1;
+          botsSel.value = String(get.bots);
+        }
+      },
+    );
+    const botsRange = mode === 'skirmish' ? 1 : 0; // skirmish always keeps one human seat
+    const botsSel = this.select(
+      Array.from({ length: MAX_PLAYERS - botsRange }, (_, i) => ({ v: String(i + botsRange), label: String(i + botsRange) })),
+      String(get.bots),
+      (v) => {
+        get.bots = Number(v);
+        // More bots than free seats: raise the total player count to fit.
+        if (get.bots > get.players - 1) {
+          get.players = get.bots + 1;
+          playersSel.value = String(get.players);
+        }
       },
     );
     const sizeSel = this.select(
@@ -144,13 +148,21 @@ export class Menu {
       initial.fog ? 'on' : 'off',
       (v) => (get.fog = v === 'on'),
     );
-    box.append(this.row(t('players'), playersSel));
-    if (withBots) {
-      refreshBots();
-      box.append(this.row(t('bots'), botsSel));
+    if (mode === 'mp') {
+      box.append(this.row(t('players'), playersSel), this.row(t('bots'), botsSel));
+    } else {
+      // Skirmish: one local human, so only the bot count is configurable.
+      const total = document.createElement('div');
+      total.className = 'menu-info';
+      const syncTotal = (): void => {
+        total.textContent = `${t('players')}: ${get.bots + 1}`;
+      };
+      syncTotal();
+      botsSel.addEventListener('change', syncTotal);
+      box.append(this.row(t('bots'), botsSel), total);
     }
     box.append(this.row(t('mapSize'), sizeSel), this.row(t('difficulty'), diffSel), this.row(t('fog'), fogSel));
-    return { box, get: () => ({ ...get }) };
+    return { box, get: () => ({ ...get, players: mode === 'skirmish' ? get.bots + 1 : get.players }) };
   }
 
   private input(placeholder: string, value: string): HTMLInputElement {
@@ -264,7 +276,7 @@ export class Menu {
   private renderSkirmish(card: HTMLElement): void {
     card.append(this.title(t('skirmish')));
     const saved = loadSettings();
-    const { box, get } = this.settingsForm(saved, false);
+    const { box, get } = this.settingsForm(saved, 'skirmish');
     card.append(box);
     const stack = document.createElement('div');
     stack.className = 'menu-stack';
@@ -274,7 +286,7 @@ export class Menu {
         () => {
           const s = get();
           saveSettings(s);
-          this.cb.startSkirmish(s.players, s.size, s.difficulty, s.fog);
+          this.cb.startSkirmish(s.bots, s.size, s.difficulty, s.fog);
         },
         'menu-btn primary',
       ),
@@ -318,7 +330,7 @@ export class Menu {
     const saved = loadSettings();
     const nameInput = this.input(t('mpName'), 'Antiyeah');
     const codeInput = this.input(t('mpCode'), this.prefillCode ?? randomCode());
-    const { box, get } = this.settingsForm(saved, true);
+    const { box, get } = this.settingsForm(saved, 'mp');
     card.append(this.row(t('mpName'), nameInput), box);
     if (this.hostMode === 'private') {
       card.append(this.row(t('mpCode'), codeInput));
@@ -396,7 +408,7 @@ export class Menu {
     help.className = 'menu-note';
     help.textContent = t('mpLanHelp');
     const saved = loadSettings();
-    const { box, get } = this.settingsForm(saved, true);
+    const { box, get } = this.settingsForm(saved, 'mp');
     const myOffer = document.createElement('textarea');
     myOffer.className = 'menu-area';
     myOffer.readOnly = true;

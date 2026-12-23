@@ -1,5 +1,5 @@
 import { UNIT_STATS, BUILDING_STATS, type Difficulty } from './constants';
-import { captureTargets, moveZone, neighbors, provinceIncome, provinceHexes, distance, farmPrice } from './rules';
+import { canAttack, captureTargets, moveZone, neighbors, provinceHexes, provinceIncome, distance, farmPrice } from './rules';
 import type { Command, GameState, UnitType } from './types';
 
 /**
@@ -21,6 +21,8 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
   for (const hex of state.hexes) {
     if (hex.owner === player) provs.add(hex.prov);
   }
+  // Hexes already claimed by a planned capture-recruit this turn.
+  const planned = new Set<number>();
 
   for (const prov of provs) {
     const hexList = provinceHexes(state, prov);
@@ -30,9 +32,6 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
       (h) => !state.hexes[h].unit && !state.hexes[h].tree && !state.hexes[h].bld,
     );
     const emptyHexes = unitSpots.filter((h) => !state.hexes[h].bld);
-    const borderEmpty = unitSpots.filter((h) =>
-      neighbors(state, h).some((n) => state.hexes[n].owner !== player && state.hexes[n].terrain === 'land'),
-    );
 
     const income = provinceIncome(state, prov).total;
     const budget = (state.treasury[prov] ?? 0) + income;
@@ -82,20 +81,21 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
     }
 
     // --- recruitment ---
-    const neutralNear = borderEmpty.filter((h) =>
-      neighbors(state, h).some((n) => {
-        const nh = state.hexes[n];
-        return nh.terrain === 'land' && nh.owner < 0;
-      }),
-    );
-    const wantUnits = difficulty === 'easy' ? 1 : neutralNear.length > 0 ? 3 : 2;
+    const wantUnits = difficulty === 'easy' ? 1 : 3;
+    const ownSpots = [...unitSpots];
     for (let i = 0; i < wantUnits; i++) {
-      const spot = unitSpots.shift();
-      if (spot === undefined) break;
       const unit: UnitType =
         difficulty === 'easy' || (state.turn < 3 && i === 0) ? 'peasant' : pickRecruitType(state, prov);
       const price = UNIT_STATS[unit].cost;
       if (budget - spentIn(prov) - price < 0) break;
+      let spot: number | undefined = ownSpots.shift();
+      if (spot === undefined) {
+        // The province has no free hex: drop the fresh unit straight onto a
+        // capturable border hex — the original "unit built by attack".
+        spot = pickCaptureRecruitSpot(state, prov, player, UNIT_STATS[unit].power, planned);
+        if (spot === undefined) break;
+      }
+      planned.add(spot);
       cmds.push({ t: 'recruit', at: spot, unit });
       spend(prov, price);
     }
@@ -183,6 +183,33 @@ function pickRecruitType(state: GameState, prov: number): UnitType {
   if (money >= 30) return 'baron';
   if (money >= 20) return 'spearman';
   return 'peasant';
+}
+
+/**
+ * A neutral or enemy land hex next to the province where a fresh unit can be
+ * dropped by capture-recruit. Neutral land is preferred over enemy hexes.
+ */
+function pickCaptureRecruitSpot(
+  state: GameState,
+  prov: number,
+  player: number,
+  power: number,
+  planned: Set<number>,
+): number | undefined {
+  const candidates: Array<{ i: number; score: number }> = [];
+  const seen = new Set<number>();
+  for (const h of provinceHexes(state, prov)) {
+    for (const n of neighbors(state, h)) {
+      if (seen.has(n) || planned.has(n)) continue;
+      const nh = state.hexes[n];
+      if (nh.terrain !== 'land' || nh.owner === player) continue;
+      seen.add(n);
+      if (!canAttack(state, n, player, power)) continue;
+      candidates.push({ i: n, score: nh.owner < 0 ? 10 : 5 });
+    }
+  }
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates.length > 0 ? candidates[0].i : undefined;
 }
 
 function pickFarmSpot(state: GameState, hexList: number[]): number | null {

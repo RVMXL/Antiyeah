@@ -164,18 +164,6 @@ describe('economy', () => {
     expect(state.hexes[target].owner).toBe(0);
   });
 
-  it('plants a tree on an own free hex for 10 coins', () => {
-    const state = blank();
-    makeProvince(state, 2, 2, 5, 0, 0, 100);
-    const spot = state.hexes.findIndex((h) => h.owner === 0 && !h.unit && !h.bld);
-    expect(applyCommand(state, { t: 'build', at: spot, bld: 'tree' }).ok).toBe(true);
-    expect(state.hexes[spot].tree === 1 || state.hexes[spot].tree === 2).toBe(true);
-    expect(state.treasury[0]).toBe(100 - 10);
-    // cannot plant on a hex that already has a tree
-    const res2 = applyCommand(state, { t: 'build', at: spot, bld: 'tree' });
-    expect(res2.ok).toBe(false);
-  });
-
   it('upgrades a tower into a strong tower, but not a castle into one', () => {
     const state = blank();
     makeProvince(state, 2, 2, 5, 0, 0, 100);
@@ -454,6 +442,18 @@ describe('bankruptcy, starvation and undo', () => {
 });
 
 describe('AI and serialization', () => {
+  it('expands by capture-recruiting when the province has no free hex', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 1, 0, 0, 10); // single capital hex
+    makeProvince(state, 2, 4, 1, 1, 1, 10);
+    state.cur = 1;
+    const cmds = aiPlayTurn(state, 1, 'hard');
+    expect(cmds[0].t).toBe('recruit');
+    expect(applyCommand(state, cmds[0], { noUndo: true }).ok).toBe(true);
+    // the fresh unit landed on a neutral hex next to the capital
+    expect(state.hexes.filter((h) => h.owner === 1).length).toBe(2);
+  });
+
   it('runs a full AI turn without crashing and passes the turn on', () => {
     const state = makeGame();
     state.cur = 1;

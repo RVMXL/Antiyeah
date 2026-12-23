@@ -1,4 +1,4 @@
-import { BUILDING_STATS, COST_TO_UNIT, PLANT_TREE_COST, UNIT_STATS } from './constants';
+import { BUILDING_STATS, COST_TO_UNIT, UNIT_STATS } from './constants';
 import { canAttack, farmPrice, moveZone, neighbors, endTurn, undoLast, snapshot, provinceHexes } from './rules';
 import { rebuildProvinces } from './provinces';
 import type { Command, GameState, UnitType } from './types';
@@ -207,20 +207,12 @@ function tryRecruit(state: GameState, at: number, unit: UnitType): ApplyResult {
   return { ok: true };
 }
 
-function tryBuild(state: GameState, at: number, bld: 'farm' | 'tower' | 'strong' | 'tree'): ApplyResult {
+function tryBuild(state: GameState, at: number, bld: 'farm' | 'tower' | 'strong'): ApplyResult {
   const hex = state.hexes[at];
   if (hex.owner !== state.cur) return { ok: false, err: 'not own hex' };
   const prov = hex.prov;
-  const cost =
-    bld === 'tree' ? PLANT_TREE_COST : bld === 'farm' ? farmPrice(farmsCount(state, prov)) : BUILDING_STATS[bld].cost;
+  const cost = bld === 'farm' ? farmPrice(farmsCount(state, prov)) : BUILDING_STATS[bld].cost;
   if ((state.treasury[prov] ?? 0) < cost) return { ok: false, err: 'not enough coins' };
-
-  if (bld === 'tree') {
-    if (hex.unit || hex.bld || hex.tree) return { ok: false, err: 'hex busy' };
-    state.treasury[prov] -= cost;
-    hex.tree = neighbors(state, at).some((n) => state.hexes[n].terrain === 'water') ? 1 : 2;
-    return { ok: true };
-  }
 
   if (bld === 'strong') {
     // A strong tower may be built on an empty hex or upgrade an existing tower.

@@ -8,8 +8,10 @@ All notable user-facing changes to this project are documented here. Internal re
 
 ### Fixed
 
+- The AI expands again: when a province has no free hex left, fresh units are dropped straight onto capturable border hexes (the expansion stalled after the movement rework).
+- Skirmish settings show a single Bots selector (the skirmish always has exactly one human seat); in multiplayer the bot count goes up to Players − 1, and raising bots auto-increases the total player count.
 - Trees are now cut whenever a unit enters the hex — by moving within the province, capturing a neutral or enemy tree hex, or recruiting straight onto it (previously capturing left the tree standing).
-- The build panel is province-level like the original: pick an option and click a highlighted hex; it is no longer hidden on castles, trees or occupied hexes. A strong tower can be built fresh or upgrade an existing tower, trees can be planted for 10 coins.
+- The build panel is province-level like the original: pick an option and click a highlighted hex; it is no longer hidden on castles, trees or occupied hexes. A strong tower can be built fresh or upgrade an existing tower.
 - Movement is path-based (up to 4 steps through the own province) instead of radius-based, so units no longer "teleport" across bays.
 - A knight (power 4) breaks through any defense, as in the original; other units still need strictly greater power.
 - Captured enemy buildings are torn down; capturing a capital still burns its treasury.
@@ -22,6 +24,7 @@ All notable user-facing changes to this project are documented here. Internal re
 
 ### Changed
 
+- Tree planting was dropped from the build panel: the original game never exposes it in gameplay.
 - Lobby settings now have separate "Players" and "Bots" controls; bot seats are reserved in the lobby list and never taken by joining humans.
 - The in-game help and README describe the corrected rules.
 

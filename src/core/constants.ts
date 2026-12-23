@@ -50,9 +50,6 @@ export const FARM_COST_GROWTH = 2;
 /** Every province starts (and every player begins) with this treasury. */
 export const START_MONEY = 10;
 
-/** Price of planting a tree on an own free hex (original PRICE_TREE). */
-export const PLANT_TREE_COST = 10;
-
 /** Movement / attack range inside own province. */
 export const MOVE_RANGE = 4;
 

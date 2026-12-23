@@ -157,9 +157,10 @@ class App implements SessionListener, MenuCallbacks {
 
   /* ----------------------------- menu ------------------------------ */
 
-  startSkirmish(players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
+  startSkirmish(bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
     this.teardownSession();
-    const session = new LocalSession({ players, size, difficulty, fog });
+    // One local human seat plus the configured bot opponents.
+    const session = new LocalSession({ players: Math.max(1, bots) + 1, size, difficulty, fog });
     session.listener = this;
     this.session = session;
     this.enterGame();
@@ -251,7 +252,7 @@ class App implements SessionListener, MenuCallbacks {
   rematch(): void {
     if (this.session instanceof LocalSession) {
       const s = this.session.settings;
-      this.startSkirmish(s.players, s.size, s.difficulty, s.fog);
+      this.startSkirmish(s.players - 1, s.size, s.difficulty, s.fog);
     } else if (this.session instanceof NetSession && this.session.mode === 'host') {
       this.netSession?.startGame();
       this.onStateChange();
@@ -375,18 +376,6 @@ class App implements SessionListener, MenuCallbacks {
     this.disarm();
     this.hud.setSelected(null);
     this.runCommand({ t: 'end' });
-    this.refreshHighlights();
-  }
-
-  recruit(at: number, unit: UnitType): void {
-    if (!this.guardTurn()) return;
-    this.runCommand({ t: 'recruit', at, unit });
-    this.refreshHighlights();
-  }
-
-  build(at: number, bld: 'farm' | 'tower' | 'strong' | 'tree'): void {
-    if (!this.guardTurn()) return;
-    this.runCommand({ t: 'build', at, bld });
     this.refreshHighlights();
   }
 

@@ -1,4 +1,4 @@
-import { BUILDING_STATS, PLANT_TREE_COST, UNIT_STATS, PLAYER_COLORS } from '../core/constants';
+import { BUILDING_STATS, UNIT_STATS, PLAYER_COLORS } from '../core/constants';
 import { farmPrice, provinceIncome, provinceHexes } from '../core/rules';
 import { buildingName, t, unitName } from './i18n';
 import type { GameState, UnitType } from '../core/types';
@@ -6,7 +6,7 @@ import type { GameState, UnitType } from '../core/types';
 /** What the player is about to place after picking a row in the panel. */
 export type Placement =
   | { kind: 'unit'; unit: UnitType }
-  | { kind: 'build'; bld: 'farm' | 'tower' | 'strong' | 'tree' };
+  | { kind: 'build'; bld: 'farm' | 'tower' | 'strong' };
 
 export interface HudActions {
   undo(): void;
@@ -169,7 +169,6 @@ export class Hud {
       { label: buildingName('farm') + price(farm), cost: farm, p: { kind: 'build', bld: 'farm' }, disabled: budget < farm },
       { label: buildingName('tower') + price(BUILDING_STATS.tower.cost), cost: BUILDING_STATS.tower.cost, p: { kind: 'build', bld: 'tower' }, disabled: budget < BUILDING_STATS.tower.cost },
       { label: buildingName('strong') + price(BUILDING_STATS.strong.cost), cost: BUILDING_STATS.strong.cost, p: { kind: 'build', bld: 'strong' }, disabled: budget < BUILDING_STATS.strong.cost },
-      { label: buildingName('tree') + price(PLANT_TREE_COST), cost: PLANT_TREE_COST, p: { kind: 'build', bld: 'tree' }, disabled: budget < PLANT_TREE_COST },
     ];
     for (const r of buildRows) {
       this.panelBody.append(this.actionRow(r, this.armedActive(r.p), () => this.actions.arm(r.p)));
