@@ -1,0 +1,23 @@
+{
+  "name": "antiyeah",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Turn-based hex strategy in the spirit of Antiyoy: provinces, economy, merge moves, AI and serverless WebRTC multiplayer.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "trystero": "0.21.8"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vitest": "3.2.7"
+  },
+  "license": "Apache-2.0"
+}
