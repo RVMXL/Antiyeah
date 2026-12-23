@@ -1,0 +1,591 @@
+import './styles.css';
+import { Camera } from './render/camera';
+import { EMPTY_HIGHLIGHTS, Renderer, type Highlights } from './render/renderer';
+import { Hud } from './ui/hud';
+import { Menu, randomCode, type MenuCallbacks } from './ui/menu';
+import { getLang, t } from './ui/i18n';
+import { LocalSession, LobbyRoom, NetSession, type BaseSession, type GameAd, type SessionListener } from './net/session';
+import { LanTransport, TrysteroTransport } from './net/transport';
+import { UNIT_STATS, type Difficulty, type MapSize } from './core/constants';
+import { captureTargets, reachableHexes } from './core/rules';
+import type { BuildingType, Command, GameState, UnitType } from './core/types';
+
+interface AppSettings {
+  players: number;
+  size: MapSize;
+  difficulty: Difficulty;
+  fog: boolean;
+}
+
+const EMPTY_STATE: GameState = {
+  w: 1,
+  h: 1,
+  hexes: [{ terrain: 'water', tree: 0, owner: -1, prov: -1, unit: null, bld: null }],
+  players: [],
+  treasury: {},
+  nextProv: 0,
+  cur: 0,
+  turn: 0,
+  rng: 0,
+  fog: false,
+  winner: null,
+  undo: [],
+};
+
+class App implements SessionListener, MenuCallbacks {
+  private canvas: HTMLCanvasElement;
+  private cam = new Camera();
+  private renderer: Renderer;
+  private hud: Hud;
+  private menu: Menu;
+  private session: BaseSession | null = null;
+  private selected: number | null = null;
+  private hover: number | null = null;
+  private highlights: Highlights = EMPTY_HIGHLIGHTS;
+  private netSession: NetSession | null = null;
+  private lobby: LobbyRoom | null = null;
+  private lan: LanTransport | null = null;
+  private privateCode = '';
+  private lastState: GameState | null = null;
+  private lastMapKey = '';
+
+  constructor() {
+    this.canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
+    this.renderer = new Renderer(this.canvas, this.cam);
+    this.hud = new Hud({
+      undo: () => this.undo(),
+      endTurn: () => this.endTurn(),
+      recruit: (at, unit) => this.recruit(at, unit),
+      build: (at, bld) => this.build(at, bld),
+      openMenu: () => this.backToMenu(),
+    });
+    this.menu = new Menu(this);
+    this.menu.adsProvider = () => (this.lobby ? this.lobby.list() : []);
+    this.menu.hostLanCreate = (s: AppSettings) => void this.hostLanOffer(s);
+    this.menu.hostLanAccept = (answer: string) => void this.hostLanAccept(answer);
+    this.menu.joinLanSubmit = (offer: string) => void this.joinLanOffer(offer);
+
+    const resize = (): void => {
+      this.renderer.resize();
+    };
+    window.addEventListener('resize', resize);
+    resize();
+    this.bindInput();
+    this.hud.show(false);
+
+    const roomParam = new URLSearchParams(location.search).get('room');
+    if (roomParam) {
+      this.menu.openHost('private', roomParam.toUpperCase());
+    } else {
+      this.menu.open('main');
+    }
+
+    requestAnimationFrame(() => this.frame());
+  }
+
+  /* ------------------------- rendering loop ------------------------- */
+
+  private frame(): void {
+    this.renderer.time = performance.now();
+    const st = this.session?.state ?? null;
+    this.renderer.render(st ?? EMPTY_STATE, this.session?.myPlayer ?? 0, st ? this.highlights : EMPTY_HIGHLIGHTS, st ? this.hover : null);
+    requestAnimationFrame(() => this.frame());
+  }
+
+  /* --------------------------- state events -------------------------- */
+
+  onStateChange(): void {
+    const st = this.session?.state;
+    if (!st) return;
+    if (st !== this.lastState) {
+      this.renderer.invalidate();
+      this.lastState = st;
+    }
+    const mapKey = `${st.w}x${st.h}`;
+    if (mapKey !== this.lastMapKey) {
+      this.lastMapKey = mapKey;
+      this.cam.fit(st.w, st.h, 30);
+    }
+    this.refreshHighlights();
+    this.hud.update(st, this.session?.myPlayer ?? null);
+    this.hud.refreshPanel(st);
+    if (st.winner !== null) this.onGameOver();
+  }
+
+  onToast(text: string): void {
+    this.hud.toast(text);
+  }
+
+  onLobbyChange(): void {
+    if (this.netSession) {
+      const ns = this.netSession;
+      this.menu.setLobbySource(null, {
+        seats: ns.seats,
+        names: ns.names,
+        mySeat: ns.myPlayer ?? 0,
+        started: ns.started,
+        code: this.privateCode,
+        isHost: ns.mode === 'host',
+      });
+    }
+    if (this.menu.screen === 'lobby') {
+      this.menu.render();
+    }
+    if (this.menu.screen === 'mp-join') {
+      this.menu.render();
+      this.menu.refreshAds();
+    }
+  }
+
+  onConnected(): void {
+    const ns = this.netSession;
+    if (ns && ns.started) {
+      this.menu.close();
+      this.hud.show(true);
+      this.onStateChange();
+    }
+  }
+
+  onGameOver(): void {
+    const st = this.session?.state;
+    if (!st) return;
+    const showRematch =
+      this.session instanceof LocalSession || (this.session instanceof NetSession && this.session.mode === 'host');
+    this.hud.showGameOver(st, this.session?.myPlayer ?? null, showRematch, () => this.rematch(), () => this.backToMenu());
+  }
+
+  /* ----------------------------- menu ------------------------------ */
+
+  startSkirmish(players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
+    this.teardownSession();
+    const session = new LocalSession({ players, size, difficulty, fog });
+    session.listener = this;
+    this.session = session;
+    this.enterGame();
+  }
+
+  hostPublic(name: string, players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
+    this.startHost({ name, players, size, difficulty, fog }, null);
+  }
+
+  hostPrivate(code: string, players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
+    this.startHost({ name: 'Antiyeah', players, size, difficulty, fog }, code);
+  }
+
+  private startHost(settings: { name: string; players: number; size: MapSize; difficulty: Difficulty; fog: boolean }, privateCode: string | null): void {
+    this.teardownSession();
+    const ns = new NetSession('host', settings, this);
+    this.netSession = ns;
+    this.session = ns;
+    if (privateCode) {
+      this.privateCode = privateCode;
+      const transport = new TrysteroTransport(`p-${privateCode}`);
+      ns.attachGameTransport(transport, true);
+    } else {
+      const roomId = `g-${randomCode()}${Date.now().toString(36).slice(-4)}`;
+      ns.roomId = roomId;
+      const transport = new TrysteroTransport(roomId);
+      ns.attachGameTransport(transport, true);
+      this.lobby = new LobbyRoom(() => this.menu.refreshAds());
+      const publish = (): void => {
+        const taken = ns.seats.filter((s) => s !== null).length;
+        this.lobby?.advertise({ id: roomId, name: settings.name, seats: taken, taken, players: settings.players });
+      };
+      this.publishAd = publish;
+      publish();
+    }
+    ns.transport?.onPeerJoin(() => this.publishAd?.());
+    ns.transport?.onPeerLeave(() => this.publishAd?.());
+    this.menu.open('lobby');
+    this.onLobbyChange();
+  }
+
+  private publishAd: (() => void) | null = null;
+
+  joinPublic(ad: GameAd): void {
+    this.teardownSession();
+    this.lobby?.leave();
+    this.lobby = null;
+    const ns = new NetSession('client', { players: ad.players, size: 'medium', difficulty: 'normal', fog: false }, this);
+    this.netSession = ns;
+    this.session = ns;
+    const transport = new TrysteroTransport(ad.id);
+    ns.attachGameTransport(transport, false);
+    transport.onPeerJoin(() => transport.send({ t: 'hello', name: this.userName() }));
+    transport.send({ t: 'hello', name: this.userName() });
+    this.menu.open('lobby');
+    this.onLobbyChange();
+  }
+
+  joinPrivate(code: string): void {
+    this.teardownSession();
+    const ns = new NetSession('client', { players: 2, size: 'medium', difficulty: 'normal', fog: false }, this);
+    this.netSession = ns;
+    this.session = ns;
+    this.privateCode = code;
+    const transport = new TrysteroTransport(`p-${code}`);
+    ns.attachGameTransport(transport, false);
+    transport.onPeerJoin(() => transport.send({ t: 'hello', name: this.userName() }));
+    transport.send({ t: 'hello', name: this.userName() });
+    this.menu.open('lobby');
+    this.onLobbyChange();
+  }
+
+  refreshLobby(): void {
+    this.menu.refreshAds();
+  }
+
+  startMpGame(): void {
+    this.netSession?.startGame();
+    this.menu.close();
+    this.hud.show(true);
+    this.onStateChange();
+  }
+
+  leaveMp(): void {
+    this.teardownSession();
+    this.menu.open('main');
+  }
+
+  rematch(): void {
+    if (this.session instanceof LocalSession) {
+      const s = this.session.settings;
+      this.startSkirmish(s.players, s.size, s.difficulty, s.fog);
+    } else if (this.session instanceof NetSession && this.session.mode === 'host') {
+      this.netSession?.startGame();
+      this.onStateChange();
+    }
+  }
+
+  backToMenu(): void {
+    this.teardownSession();
+    this.hud.show(false);
+    this.hud.hideGameOver();
+    this.menu.open('main');
+  }
+
+  private teardownSession(): void {
+    this.session?.leave();
+    this.session = null;
+    this.netSession = null;
+    this.lobby?.leave();
+    this.lobby = null;
+    this.lan?.leave();
+    this.lan = null;
+    this.publishAd = null;
+    this.selected = null;
+    this.highlights = EMPTY_HIGHLIGHTS;
+    this.lastState = null;
+    this.lastMapKey = '';
+    this.privateCode = '';
+  }
+
+  private userName(): string {
+    return getLang() === 'ru' ? 'Игрок' : 'Player';
+  }
+
+  /* ------------------------------ LAN ------------------------------- */
+
+  private async hostLanOffer(s: AppSettings): Promise<void> {
+    this.teardownSession();
+    const ns = new NetSession('host', s, this);
+    this.netSession = ns;
+    this.session = ns;
+    const lan = new LanTransport();
+    this.lan = lan;
+    ns.attachGameTransport(lan, true);
+    lan.onOpen(() => this.onLobbyChange());
+    const offer = await lan.createOffer();
+    this.menu.open('mp-lan-host');
+    const areas = this.menu.lanAreasAccess();
+    if (areas.offer) areas.offer.value = offer;
+    this.onLobbyChange();
+  }
+
+  private async hostLanAccept(answer: string): Promise<void> {
+    if (!this.lan) return;
+    try {
+      await this.lan.acceptAnswer(answer.trim());
+      this.hud.toast(t('mpConnected'));
+    } catch {
+      this.hud.toast(t('errorConnect'));
+    }
+  }
+
+  private async joinLanOffer(offer: string): Promise<void> {
+    this.teardownSession();
+    const ns = new NetSession('client', { players: 2, size: 'medium', difficulty: 'normal', fog: false }, this);
+    this.netSession = ns;
+    this.session = ns;
+    const lan = new LanTransport();
+    this.lan = lan;
+    ns.attachGameTransport(lan, false);
+    lan.onOpen(() => {
+      this.hud.toast(t('mpConnected'));
+      this.onLobbyChange();
+    });
+    try {
+      const answer = await lan.joinWithOffer(offer.trim());
+      this.menu.open('mp-lan-join');
+      const areas = this.menu.lanAreasAccess();
+      if (areas.answer) areas.answer.value = answer;
+    } catch {
+      this.hud.toast(t('errorConnect'));
+    }
+  }
+
+  /* --------------------------- game screen -------------------------- */
+
+  private enterGame(): void {
+    this.menu.close();
+    this.hud.show(true);
+    const st = this.session?.state;
+    if (st) {
+      this.lastMapKey = `${st.w}x${st.h}`;
+      this.cam.fit(st.w, st.h, 30);
+    }
+    this.onStateChange();
+  }
+
+  /* ---------------------------- commands ---------------------------- */
+
+  private guardTurn(): boolean {
+    if (!this.session || !this.session.state) return false;
+    if (this.session.state.winner !== null) return false;
+    if (!this.session.isMyTurn()) {
+      this.hud.toast(t('notYourTurn'));
+      return false;
+    }
+    return true;
+  }
+
+  private runCommand(cmd: Command): void {
+    this.session?.sendCommand(cmd);
+  }
+
+  undo(): void {
+    if (!this.guardTurn()) return;
+    this.runCommand({ t: 'undo' });
+  }
+
+  endTurn(): void {
+    if (!this.guardTurn()) return;
+    this.selected = null;
+    this.hud.setSelected(null);
+    this.runCommand({ t: 'end' });
+    this.refreshHighlights();
+  }
+
+  recruit(at: number, unit: UnitType): void {
+    if (!this.guardTurn()) return;
+    this.runCommand({ t: 'recruit', at, unit });
+    this.refreshHighlights();
+  }
+
+  build(at: number, bld: 'farm' | 'tower' | 'strong'): void {
+    if (!this.guardTurn()) return;
+    this.runCommand({ t: 'build', at, bld });
+    this.refreshHighlights();
+  }
+
+  /* ---------------------------- selection --------------------------- */
+
+  private refreshHighlights(): void {
+    const st = this.session?.state;
+    if (!st || this.selected === null || this.selected < 0) {
+      this.highlights = EMPTY_HIGHLIGHTS;
+      return;
+    }
+    const hex = st.hexes[this.selected];
+    const hl: Highlights = {
+      selected: this.selected,
+      reach: new Set(),
+      capture: new Set(),
+      merge: new Set(),
+      chop: new Set(),
+    };
+    if (hex.unit && hex.owner === st.cur && !hex.unit.moved) {
+      for (const r of reachableHexes(st, this.selected)) {
+        const rh = st.hexes[r];
+        if (rh.unit) {
+          const sum = UNIT_STATS[hex.unit.type].cost + UNIT_STATS[rh.unit.type].cost;
+          if (sum <= 40) hl.merge.add(r);
+        } else if (!rh.bld || rh.bld === 'castle') {
+          if (rh.tree) hl.chop.add(r);
+          else hl.reach.add(r);
+        }
+      }
+      for (const c of captureTargets(st, this.selected)) hl.capture.add(c);
+    }
+    this.highlights = hl;
+  }
+
+  /* ------------------------------ input ----------------------------- */
+
+  private pointers = new Map<number, { x: number; y: number }>();
+  private dragStart: { x: number; y: number } | null = null;
+  private dragged = false;
+  private pinchDist = 0;
+
+  private bindInput(): void {
+    const canvas = this.canvas;
+
+    canvas.addEventListener('pointerdown', (ev) => {
+      canvas.setPointerCapture(ev.pointerId);
+      this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (this.pointers.size === 1) {
+        this.dragStart = { x: ev.clientX, y: ev.clientY };
+        this.dragged = false;
+      } else if (this.pointers.size === 2) {
+        const pts = [...this.pointers.values()];
+        this.pinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        this.dragged = true;
+      }
+    });
+
+    canvas.addEventListener('pointermove', (ev) => {
+      if (!this.pointers.has(ev.pointerId)) {
+        this.hover = this.pick(ev);
+        return;
+      }
+      const prev = this.pointers.get(ev.pointerId) as { x: number; y: number };
+      this.pointers.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (this.pointers.size === 1 && this.dragStart) {
+        const dx = ev.clientX - this.dragStart.x;
+        const dy = ev.clientY - this.dragStart.y;
+        if (Math.hypot(dx, dy) > 8) this.dragged = true;
+        if (this.dragged) this.cam.pan(ev.clientX - prev.x, ev.clientY - prev.y);
+      } else if (this.pointers.size === 2) {
+        const pts = [...this.pointers.values()];
+        const d = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+        if (this.pinchDist > 0 && d > 0) {
+          const midX = (pts[0].x + pts[1].x) / 2;
+          const midY = (pts[0].y + pts[1].y) / 2;
+          this.cam.zoomAt(midX, midY, d / this.pinchDist);
+        }
+        this.pinchDist = d;
+      }
+    });
+
+    const finishPointer = (ev: PointerEvent): void => {
+      this.pointers.delete(ev.pointerId);
+      if (this.pointers.size === 0 && this.dragStart && !this.dragged) {
+        this.onClick(ev);
+      }
+      if (this.pointers.size < 2) this.pinchDist = 0;
+      if (this.pointers.size === 0) this.dragStart = null;
+    };
+    canvas.addEventListener('pointerup', finishPointer);
+    canvas.addEventListener('pointercancel', finishPointer);
+    canvas.addEventListener('pointerleave', () => {
+      this.hover = null;
+    });
+
+    canvas.addEventListener(
+      'wheel',
+      (ev) => {
+        ev.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        this.cam.zoomAt(ev.clientX - rect.left, ev.clientY - rect.top, ev.deltaY < 0 ? 1.12 : 0.89);
+      },
+      { passive: false },
+    );
+
+    canvas.addEventListener('contextmenu', (ev) => {
+      ev.preventDefault();
+      this.deselect();
+    });
+
+    window.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') {
+        this.deselect();
+      } else if (ev.key.toLowerCase() === 'u') {
+        this.undo();
+      } else if (ev.key === 'Enter') {
+        this.endTurn();
+      }
+    });
+  }
+
+  private deselect(): void {
+    this.selected = null;
+    this.hud.setSelected(null);
+    this.refreshHighlights();
+  }
+
+  private pick(ev: MouseEvent | PointerEvent): number {
+    const st = this.session?.state;
+    if (!st) return -1;
+    const rect = this.canvas.getBoundingClientRect();
+    return this.renderer.pickHex(st, ev.clientX - rect.left, ev.clientY - rect.top);
+  }
+
+  private onClick(ev: MouseEvent | PointerEvent): void {
+    const st = this.session?.state;
+    if (!st || st.winner !== null) return;
+    const i = this.pick(ev);
+    if (i < 0) return;
+    if (!this.session?.isMyTurn()) return;
+
+    // Act with the selected unit first.
+    if (this.selected !== null && this.selected !== i) {
+      const src = st.hexes[this.selected];
+      if (src.unit && src.owner === st.cur && !src.unit.moved) {
+        const from = this.selected;
+        if (this.highlights.capture.has(i)) {
+          this.deselect();
+          this.runCommand({ t: 'capture', from, to: i });
+          return;
+        }
+        if (this.highlights.merge.has(i)) {
+          this.deselect();
+          this.runCommand({ t: 'merge', from, to: i });
+          return;
+        }
+        if (this.highlights.chop.has(i)) {
+          this.deselect();
+          this.runCommand({ t: 'chop', from, to: i });
+          return;
+        }
+        const dst = st.hexes[i];
+        if (this.highlights.reach.has(i) && !dst.unit && (!dst.bld || dst.bld === 'castle')) {
+          this.deselect();
+          this.runCommand({ t: 'move', from, to: i });
+          return;
+        }
+      }
+    }
+
+    // Otherwise select a hex.
+    const hex = st.hexes[i];
+    if (hex.owner === st.cur && hex.unit && !hex.unit.moved) {
+      this.selected = i;
+      this.hud.setSelected(i);
+    } else if (
+      hex.owner === st.cur &&
+      !hex.unit &&
+      !hex.tree &&
+      hex.terrain === 'land' &&
+      (!hex.bld || hex.bld === 'castle')
+    ) {
+      this.selected = i;
+      this.hud.setSelected(i);
+    } else {
+      this.deselect();
+      return;
+    }
+    this.refreshHighlights();
+    this.hud.update(st, this.session?.myPlayer ?? null);
+    this.hud.refreshPanel(st);
+  }
+}
+
+const app = new App();
+void app;
+
+// Read-only debug/testing hook (used by e2e checks and power users).
+(window as unknown as { __antiyeah: unknown }).__antiyeah = {
+  get app() {
+    return app;
+  },
+};

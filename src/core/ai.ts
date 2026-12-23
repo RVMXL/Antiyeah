@@ -1,0 +1,198 @@
+import { UNIT_STATS, BUILDING_STATS, type Difficulty } from './constants';
+import { captureTargets, neighbors, provinceIncome, provinceHexes, distance, farmPrice } from './rules';
+import type { Command, GameState, UnitType } from './types';
+
+/**
+ * Heuristic AI in the spirit of the original: grab neutral land with cheap
+ * units, grow the economy with farms, guard the border with towers, merge
+ * units into stronger ones and strike weakly defended enemy hexes.
+ * Returns a list of commands; the caller applies them one by one. Invalid
+ * plans (stale after earlier commands) are simply rejected by applyCommand.
+ */
+export function aiPlayTurn(state: GameState, player: number, difficulty: Difficulty): Command[] {
+  const cmds: Command[] = [];
+  const spent: Record<number, number> = {};
+  const spentIn = (prov: number): number => spent[prov] ?? 0;
+  const spend = (prov: number, amount: number): void => {
+    spent[prov] = spentIn(prov) + amount;
+  };
+
+  const provs = new Set<number>();
+  for (const hex of state.hexes) {
+    if (hex.owner === player) provs.add(hex.prov);
+  }
+
+  for (const prov of provs) {
+    const hexList = provinceHexes(state, prov);
+    if (hexList.length === 0) continue;
+
+    const unitSpots = hexList.filter(
+      (h) => !state.hexes[h].unit && !state.hexes[h].tree && (!state.hexes[h].bld || state.hexes[h].bld === 'castle'),
+    );
+    const emptyHexes = unitSpots.filter((h) => !state.hexes[h].bld);
+    const borderEmpty = unitSpots.filter((h) =>
+      neighbors(state, h).some((n) => state.hexes[n].owner !== player && state.hexes[n].terrain === 'land'),
+    );
+
+    const income = provinceIncome(state, prov).total;
+    const budget = (state.treasury[prov] ?? 0) + income;
+
+    // --- economy: farms (easy bots skip) ---
+    if (difficulty !== 'easy') {
+      let farms = hexList.filter((h) => state.hexes[h].bld === 'farm').length;
+      let guard = 0;
+      while (guard++ < 12) {
+        const price = farmPrice(farms);
+        const reserve = difficulty === 'hard' ? 20 : 35;
+        if (budget - spentIn(prov) - price < reserve) break;
+        const spot = pickFarmSpot(state, hexList);
+        if (spot === null) break;
+        cmds.push({ t: 'build', at: spot, bld: 'farm' });
+        spend(prov, price);
+        farms++;
+      }
+    }
+
+    // --- defense: towers on threatened border hexes ---
+    if (difficulty === 'hard' || (difficulty === 'normal' && state.turn >= 3)) {
+      for (const h of emptyHexes) {
+        if (state.hexes[h].bld) continue;
+        const threats = neighbors(state, h).filter((n) => {
+          const nh = state.hexes[n];
+          return nh.owner >= 0 && nh.owner !== player && !!nh.unit;
+        }).length;
+        if (threats >= 1 && budget - spentIn(prov) - BUILDING_STATS.strong.cost > 30) {
+          cmds.push({ t: 'build', at: h, bld: 'strong' });
+          spend(prov, BUILDING_STATS.strong.cost);
+          break;
+        }
+      }
+      for (const h of emptyHexes) {
+        if (state.hexes[h].bld) continue;
+        const enemiesNear = neighbors(state, h).filter((n) => {
+          const nh = state.hexes[n];
+          return nh.owner >= 0 && nh.owner !== player;
+        }).length;
+        if (enemiesNear >= 3 && budget - spentIn(prov) - BUILDING_STATS.tower.cost > 25) {
+          cmds.push({ t: 'build', at: h, bld: 'tower' });
+          spend(prov, BUILDING_STATS.tower.cost);
+          break;
+        }
+      }
+    }
+
+    // --- recruitment ---
+    const neutralNear = borderEmpty.filter((h) =>
+      neighbors(state, h).some((n) => {
+        const nh = state.hexes[n];
+        return nh.terrain === 'land' && nh.owner < 0;
+      }),
+    );
+    const wantUnits = difficulty === 'easy' ? 1 : neutralNear.length > 0 ? 3 : 2;
+    for (let i = 0; i < wantUnits; i++) {
+      const spot = unitSpots.shift();
+      if (spot === undefined) break;
+      const unit: UnitType =
+        difficulty === 'easy' || (state.turn < 3 && i === 0) ? 'peasant' : pickRecruitType(state, prov);
+      const price = UNIT_STATS[unit].cost;
+      if (budget - spentIn(prov) - price < 0) break;
+      cmds.push({ t: 'recruit', at: spot, unit });
+      spend(prov, price);
+    }
+  }
+
+  // --- unit actions, best first ---
+  interface Plan {
+    cmd: Command;
+    score: number;
+  }
+  const plans: Plan[] = [];
+  for (let i = 0; i < state.hexes.length; i++) {
+    const hex = state.hexes[i];
+    if (hex.owner !== player || !hex.unit) continue;
+    for (const t of captureTargets(state, i)) {
+      const th = state.hexes[t];
+      let score: number;
+      if (th.owner < 0) {
+        score = 10 + (th.tree ? 1 : 0);
+      } else if (th.bld === 'castle') {
+        score = 120;
+      } else if (th.bld) {
+        score = 30;
+      } else if (th.unit) {
+        score = 40 + UNIT_STATS[th.unit.type].cost / 10;
+      } else {
+        score = 20;
+      }
+      score -= distance(state, i, t) * 0.1;
+      plans.push({ cmd: { t: 'capture', from: i, to: t }, score });
+    }
+    if (difficulty === 'hard') {
+      for (const n of neighbors(state, i)) {
+        const nh = state.hexes[n];
+        if (nh.owner === player && nh.tree && !nh.unit && (state.treasury[nh.prov] ?? 0) < 15) {
+          plans.push({ cmd: { t: 'chop', from: i, to: n }, score: 5 });
+        }
+      }
+    }
+  }
+
+  // --- merges (normal + hard): strengthen units on the front line ---
+  if (difficulty !== 'easy') {
+    const unitHexes: number[] = [];
+    for (let i = 0; i < state.hexes.length; i++) {
+      const hex = state.hexes[i];
+      if (hex.owner === player && hex.unit && !hex.unit.moved) unitHexes.push(i);
+    }
+    for (const a of unitHexes) {
+      const ua = state.hexes[a].unit;
+      if (!ua) continue;
+      for (const b of unitHexes) {
+        if (a === b) continue;
+        const ub = state.hexes[b].unit;
+        if (!ub || ub.moved) continue;
+        const sum = UNIT_STATS[ua.type].cost + UNIT_STATS[ub.type].cost;
+        if (sum > 40) continue;
+        if (distance(state, a, b) > 4) continue;
+        const targetType: UnitType = sum >= 40 ? 'knight' : sum >= 30 ? 'baron' : sum >= 20 ? 'spearman' : 'peasant';
+        const enemyNear = neighbors(state, b).some((n) => {
+          const nh = state.hexes[n];
+          return nh.owner >= 0 && nh.owner !== player;
+        });
+        if (enemyNear && UNIT_STATS[targetType].power > UNIT_STATS[ub.type].power) {
+          plans.push({ cmd: { t: 'merge', from: a, to: b }, score: 60 });
+          break;
+        }
+      }
+    }
+  }
+
+  plans.sort((x, y) => y.score - x.score);
+  for (const p of plans) {
+    if (difficulty === 'easy' && p.score < 100 && Math.random() < 0.5) continue;
+    cmds.push(p.cmd);
+  }
+
+  cmds.push({ t: 'end' });
+  return cmds;
+}
+
+function pickRecruitType(state: GameState, prov: number): UnitType {
+  const money = state.treasury[prov] ?? 0;
+  if (money >= 40) return 'knight';
+  if (money >= 30) return 'baron';
+  if (money >= 20) return 'spearman';
+  return 'peasant';
+}
+
+function pickFarmSpot(state: GameState, hexList: number[]): number | null {
+  const candidates = hexList.filter(
+    (h) =>
+      !state.hexes[h].unit &&
+      !state.hexes[h].bld &&
+      !state.hexes[h].tree &&
+      neighbors(state, h).some((n) => state.hexes[n].bld === 'castle' || state.hexes[n].bld === 'farm'),
+  );
+  if (candidates.length === 0) return null;
+  return candidates[0];
+}

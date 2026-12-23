@@ -1,0 +1,517 @@
+import { DIFFICULTIES, MAP_SIZES, MAX_PLAYERS, type Difficulty, type MapSize } from '../core/constants';
+import { getLang, setLang, t, tArr, type Lang } from './i18n';
+import type { GameAd, LobbyRoom } from '../net/session';
+
+export interface MenuCallbacks {
+  startSkirmish(players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
+  hostPublic(name: string, players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
+  joinPublic(ad: GameAd): void;
+  hostPrivate(code: string, players: number, size: MapSize, difficulty: Difficulty, fog: boolean): void;
+  joinPrivate(code: string): void;
+  refreshLobby(): void;
+  startMpGame(): void;
+  leaveMp(): void;
+}
+
+export type Screen = 'main' | 'skirmish' | 'mp' | 'mp-host' | 'mp-join' | 'mp-lan-host' | 'mp-lan-join' | 'lobby' | 'howto';
+
+export class Menu {
+  private root: HTMLElement;
+  private cb: MenuCallbacks;
+  screen: Screen = 'main';
+  private prefillCode: string | null = null;
+  private lobbyRoom: LobbyRoom | null = null;
+  private lobbyNet: { seats: Array<string | null>; names: string[]; mySeat: number; started: boolean; code: string; isHost: boolean } | null = null;
+
+  constructor(cb: MenuCallbacks) {
+    this.cb = cb;
+    this.root = document.getElementById('overlay') as HTMLElement;
+  }
+
+  setLobbySource(room: LobbyRoom | null, info: Menu['lobbyNet']): void {
+    this.lobbyRoom = room;
+    this.lobbyNet = info;
+  }
+
+  open(screen: Screen, prefillCode?: string): void {
+    this.screen = screen;
+    if (prefillCode !== undefined) this.prefillCode = prefillCode;
+    this.render();
+  }
+
+  close(): void {
+    this.root.classList.add('hidden');
+  }
+
+  ensureVisible(): void {
+    this.root.classList.remove('hidden');
+  }
+
+  private langToggle(container: HTMLElement): void {
+    const btn = document.createElement('button');
+    btn.className = 'menu-btn ghost small';
+    btn.textContent = getLang() === 'ru' ? 'RU → EN' : 'EN → RU';
+    btn.addEventListener('click', (ev) => {
+      ev.stopPropagation();
+      setLang(getLang() === 'ru' ? 'en' : 'ru');
+      this.render();
+    });
+    container.append(btn);
+  }
+
+  private row(label: string, control: HTMLElement): HTMLElement {
+    const e = document.createElement('div');
+    e.className = 'menu-row';
+    const l = document.createElement('label');
+    l.textContent = label;
+    e.append(l, control);
+    return e;
+  }
+
+  private select<T extends string>(options: Array<{ v: T; label: string }>, value: T, onChange: (v: T) => void): HTMLSelectElement {
+    const s = document.createElement('select');
+    s.className = 'menu-select';
+    for (const o of options) {
+      const opt = document.createElement('option');
+      opt.value = o.v;
+      opt.textContent = o.label;
+      if (o.v === value) opt.selected = true;
+      s.append(opt);
+    }
+    s.addEventListener('change', () => onChange(s.value as T));
+    return s;
+  }
+
+  private settingsForm(initial: { players: number; size: MapSize; difficulty: Difficulty; fog: boolean }): {
+    box: HTMLElement;
+    get: () => { players: number; size: MapSize; difficulty: Difficulty; fog: boolean };
+  } {
+    const box = document.createElement('div');
+    box.className = 'menu-form';
+    const get = { players: initial.players, size: initial.size, difficulty: initial.difficulty, fog: initial.fog };
+    const playersSel = this.select(
+      Array.from({ length: MAX_PLAYERS - 1 }, (_, i) => ({
+        v: String(i + 2),
+        label: String(i + 2),
+      })),
+      String(initial.players),
+      (v) => (get.players = Number(v)),
+    );
+    const sizeSel = this.select(
+      (Object.keys(MAP_SIZES) as MapSize[]).map((k) => ({ v: k, label: t(k) })),
+      initial.size,
+      (v) => (get.size = v),
+    );
+    const diffSel = this.select(
+      DIFFICULTIES.map((d) => ({ v: d, label: t(d) })),
+      initial.difficulty,
+      (v) => (get.difficulty = v),
+    );
+    const fogSel = this.select(
+      [
+        { v: 'off', label: t('off') },
+        { v: 'on', label: t('on') },
+      ],
+      initial.fog ? 'on' : 'off',
+      (v) => (get.fog = v === 'on'),
+    );
+    box.append(this.row(t('players'), playersSel), this.row(t('mapSize'), sizeSel), this.row(t('difficulty'), diffSel), this.row(t('fog'), fogSel));
+    return { box, get: () => ({ ...get }) };
+  }
+
+  private input(placeholder: string, value: string): HTMLInputElement {
+    const i = document.createElement('input');
+    i.className = 'menu-input';
+    i.placeholder = placeholder;
+    i.value = value;
+    return i;
+  }
+
+  render(): void {
+    this.ensureVisible();
+    this.root.textContent = '';
+    const card = document.createElement('div');
+    card.className = 'menu-card';
+    this.root.append(card);
+
+    const switcher = document.createElement('div');
+    switcher.className = 'menu-lang';
+    this.langToggle(switcher);
+    card.append(switcher);
+
+    switch (this.screen) {
+      case 'main':
+        this.renderMain(card);
+        break;
+      case 'skirmish':
+        this.renderSkirmish(card);
+        break;
+      case 'mp':
+        this.renderMp(card);
+        break;
+      case 'mp-host':
+        this.renderMpHost(card);
+        break;
+      case 'mp-join':
+        this.renderMpJoin(card);
+        break;
+      case 'mp-lan-host':
+        this.renderLanHost(card);
+        break;
+      case 'mp-lan-join':
+        this.renderLanJoin(card);
+        break;
+      case 'lobby':
+        this.renderLobby(card);
+        break;
+      case 'howto':
+        this.renderHowto(card);
+        break;
+    }
+  }
+
+  private title(text: string): HTMLElement {
+    const h = document.createElement('h1');
+    h.className = 'menu-title';
+    h.textContent = text;
+    return h;
+  }
+
+  private subTitle(text: string): HTMLElement {
+    const h = document.createElement('div');
+    h.className = 'menu-sub';
+    h.textContent = text;
+    return h;
+  }
+
+  private btn(text: string, onClick: () => void, cls = 'menu-btn'): HTMLButtonElement {
+    const b = document.createElement('button');
+    b.className = cls;
+    b.textContent = text;
+    b.addEventListener('click', onClick);
+    return b;
+  }
+
+  private backBtn(): HTMLButtonElement {
+    return this.btn(t('back'), () => {
+      if (this.screen === 'lobby' || this.screen === 'mp-host' || this.screen === 'mp-join' || this.screen === 'mp-lan-host' || this.screen === 'mp-lan-join') {
+        this.cb.leaveMp();
+      }
+      this.open(this.screen === 'howto' || this.screen === 'skirmish' || this.screen === 'mp' ? 'main' : 'mp');
+    });
+  }
+
+  hostMode: 'public' | 'private' = 'public';
+
+  openHost(mode: 'public' | 'private', prefillCode?: string): void {
+    this.hostMode = mode;
+    this.open('mp-host', prefillCode);
+  }
+
+  hostLanCreate: ((s: { players: number; size: MapSize; difficulty: Difficulty; fog: boolean }) => void) | null = null;
+  hostLanAccept: ((answer: string) => void) | null = null;
+
+  private renderMain(card: HTMLElement): void {
+    card.append(this.title(t('title')), this.subTitle(t('subtitle')));
+    const stack = document.createElement('div');
+    stack.className = 'menu-stack';
+    stack.append(
+      this.btn(t('skirmish'), () => this.open('skirmish'), 'menu-btn primary'),
+      this.btn(t('multiplayer'), () => this.open('mp')),
+      this.btn(t('howto'), () => this.open('howto')),
+    );
+    card.append(stack);
+    const ver = document.createElement('div');
+    ver.className = 'menu-footer';
+    ver.textContent = 'v1.0.0 — Apache-2.0 © 2026 RVMXL';
+    card.append(ver);
+  }
+
+  private renderSkirmish(card: HTMLElement): void {
+    card.append(this.title(t('skirmish')));
+    const saved = loadSettings();
+    const { box, get } = this.settingsForm(saved);
+    card.append(box);
+    const stack = document.createElement('div');
+    stack.className = 'menu-stack';
+    stack.append(
+      this.btn(
+        t('start'),
+        () => {
+          const s = get();
+          saveSettings(s);
+          this.cb.startSkirmish(s.players, s.size, s.difficulty, s.fog);
+        },
+        'menu-btn primary',
+      ),
+      this.backBtn(),
+    );
+    card.append(stack);
+  }
+
+  private renderMp(card: HTMLElement): void {
+    card.append(this.title(t('multiplayer')));
+    const stack = document.createElement('div');
+    stack.className = 'menu-stack';
+    stack.append(
+      this.btn(t('mpHostPublic'), () => this.openHost('public')),
+      this.btn(t('mpJoinPublic'), () => this.open('mp-join')),
+      this.btn(t('mpPrivate'), () => this.openHost('private')),
+      this.btn(t('mpLan'), () => this.openLanChoice(card)),
+      this.backBtn(),
+    );
+    card.append(stack);
+    if (this.prefillCode) {
+      const note = document.createElement('div');
+      note.className = 'menu-note';
+      note.textContent = `${t('mpCode')}: ${this.prefillCode}`;
+      card.append(note);
+    }
+  }
+
+  private openLanChoice(card: HTMLElement): void {
+    const stack = card.querySelector('.menu-stack') as HTMLElement;
+    stack.textContent = '';
+    stack.append(
+      this.btn(t('mpLanHost'), () => this.open('mp-lan-host')),
+      this.btn(t('mpLanJoin'), () => this.open('mp-lan-join')),
+      this.backBtn(),
+    );
+  }
+
+  private renderMpHost(card: HTMLElement): void {
+    card.append(this.title(this.hostMode === 'private' ? t('mpPrivate') : t('mpHostPublic')));
+    const saved = loadSettings();
+    const nameInput = this.input(t('mpName'), 'Antiyeah');
+    const codeInput = this.input(t('mpCode'), this.prefillCode ?? randomCode());
+    const { box, get } = this.settingsForm(saved);
+    card.append(this.row(t('mpName'), nameInput), box);
+    if (this.hostMode === 'private') {
+      card.append(this.row(t('mpCode'), codeInput));
+    }
+    const stack = document.createElement('div');
+    stack.className = 'menu-stack';
+    stack.append(
+      this.btn(
+        t('mpCreate'),
+        () => {
+          const s = get();
+          saveSettings(s);
+          if (this.hostMode === 'private') {
+            this.cb.hostPrivate(codeInput.value.trim().toUpperCase() || randomCode(), s.players, s.size, s.difficulty, s.fog);
+          } else {
+            this.cb.hostPublic(nameInput.value.trim() || 'Antiyeah', s.players, s.size, s.difficulty, s.fog);
+          }
+        },
+        'menu-btn primary',
+      ),
+      this.backBtn(),
+    );
+    card.append(stack);
+  }
+
+  private renderMpJoin(card: HTMLElement): void {
+    card.append(this.title(t('mpJoinPublic')));
+    const list = document.createElement('div');
+    list.className = 'menu-ads';
+    const refresh = this.btn(t('mpRefresh'), () => this.cb.refreshLobby());
+    card.append(list, refresh);
+    const renderAds = (): void => {
+      list.textContent = '';
+      const ads = this.adsProvider?.() ?? [];
+      if (ads.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'menu-note';
+        empty.textContent = t('mpNoGames');
+        list.append(empty);
+      }
+      for (const ad of ads) {
+        const b = this.btn(`${ad.name} — ${ad.taken}/${ad.players}`, () => this.cb.joinPublic(ad));
+        b.className = 'menu-btn wide';
+        list.append(b);
+      }
+    };
+    this.adsRenderer = renderAds;
+    renderAds();
+    const stack = document.createElement('div');
+    stack.className = 'menu-stack';
+    stack.append(this.backBtn());
+    card.append(stack);
+  }
+
+  adsProvider: (() => GameAd[]) | null = null;
+  adsRenderer: (() => void) | null = null;
+
+  refreshAds(): void {
+    this.adsRenderer?.();
+  }
+
+  private lanAreas: {
+    offer: HTMLTextAreaElement | null;
+    answer: HTMLTextAreaElement | null;
+    remote: HTMLTextAreaElement | null;
+  } = { offer: null, answer: null, remote: null };
+
+  lanAreasAccess(): Menu['lanAreas'] {
+    return this.lanAreas;
+  }
+
+  private renderLanHost(card: HTMLElement): void {
+    card.append(this.title(t('mpLanHost')));
+    const help = document.createElement('div');
+    help.className = 'menu-note';
+    help.textContent = t('mpLanHelp');
+    const saved = loadSettings();
+    const { box, get } = this.settingsForm(saved);
+    const myOffer = document.createElement('textarea');
+    myOffer.className = 'menu-area';
+    myOffer.readOnly = true;
+    const remoteAnswer = document.createElement('textarea');
+    remoteAnswer.className = 'menu-area';
+    remoteAnswer.placeholder = t('mpPasteAnswer');
+    this.lanAreas = { offer: myOffer, answer: null, remote: remoteAnswer };
+    const createBtn = this.btn(
+      t('mpCreate'),
+      () => this.hostLanCreate?.(get()),
+      'menu-btn primary',
+    );
+    const copyBtn = this.btn(t('copy'), () => copyText(myOffer.value));
+    const connectBtn = this.btn(
+      t('mpConnect'),
+      () => this.hostLanAccept?.(remoteAnswer.value),
+      'menu-btn primary',
+    );
+    card.append(help, box, createBtn, this.row(t('mpMyOffer'), copyBtn), myOffer, remoteAnswer, connectBtn, this.backBtn());
+  }
+
+  private renderLanJoin(card: HTMLElement): void {
+    card.append(this.title(t('mpLanJoin')));
+    const help = document.createElement('div');
+    help.className = 'menu-note';
+    help.textContent = t('mpLanHelp');
+    const remoteOffer = document.createElement('textarea');
+    remoteOffer.className = 'menu-area';
+    remoteOffer.placeholder = t('mpPasteOffer');
+    const myAnswer = document.createElement('textarea');
+    myAnswer.className = 'menu-area';
+    myAnswer.readOnly = true;
+    this.lanAreas = { offer: null, answer: myAnswer, remote: remoteOffer };
+    const copyBtn = this.btn(t('copy'), () => copyText(myAnswer.value));
+    const connectBtn = this.btn(
+      t('mpConnect'),
+      () => this.joinLanSubmit?.(remoteOffer.value),
+      'menu-btn primary',
+    );
+    card.append(help, remoteOffer, this.row(t('mpMyAnswer'), copyBtn), myAnswer, connectBtn, this.backBtn());
+  }
+
+  joinLanSubmit: ((offer: string) => void) | null = null;
+
+  private renderLobby(card: HTMLElement): void {
+    card.append(this.title(t('lobby')));
+    const list = document.createElement('div');
+    list.className = 'menu-lobby';
+    const info = this.lobbyNet;
+    if (info) {
+      for (let i = 0; i < info.seats.length; i++) {
+        const rowEl = document.createElement('div');
+        rowEl.className = 'menu-seat';
+        let who = t('openSeat');
+        if (info.seats[i] !== null || info.names[i]) {
+          who = info.names[i] || `P${i + 1}`;
+        }
+        const marks: string[] = [];
+        if (i === info.mySeat) marks.push(`(${t('you')})`);
+        if (i === 0 && info.isHost) marks.push(t('host'));
+        rowEl.textContent = `${t('seat')} ${i + 1}: ${who} ${marks.join(' ')}`;
+        list.append(rowEl);
+      }
+      if (info.code) {
+        const share = document.createElement('div');
+        share.className = 'menu-note';
+        share.textContent = `${t('mpShareCode')}: ${info.code}`;
+        const copyCode = this.btn(t('copy'), () => {
+          copyText(`${location.origin}${location.pathname}?room=${info.code}`);
+        }, 'menu-btn small');
+        share.append(copyCode);
+        card.append(share);
+      }
+      if (!info.isHost) {
+        const wait = document.createElement('div');
+        wait.className = 'menu-note';
+        wait.textContent = t('mpWaitingHost');
+        card.append(wait);
+      }
+    }
+    card.append(list);
+    const stack = document.createElement('div');
+    stack.className = 'menu-stack';
+    if (info?.isHost && !info.started) {
+      stack.append(this.btn(t('start'), () => this.cb.startMpGame(), 'menu-btn primary'));
+    }
+    stack.append(this.btn(t('leave'), () => this.cb.leaveMp()));
+    card.append(stack);
+  }
+
+  private renderHowto(card: HTMLElement): void {
+    card.append(this.title(t('howto')));
+    const text = document.createElement('div');
+    text.className = 'menu-howto';
+    for (const p of tArr('howtoText')) {
+      const par = document.createElement('p');
+      par.textContent = p;
+      text.append(par);
+    }
+    card.append(text);
+    const stack = document.createElement('div');
+    stack.className = 'menu-stack';
+    stack.append(this.backBtn());
+    card.append(stack);
+  }
+}
+
+export function randomCode(): string {
+  const abc = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let s = '';
+  for (let i = 0; i < 5; i++) s += abc[Math.floor(Math.random() * abc.length)];
+  return s;
+}
+
+export function copyText(text: string): void {
+  if (navigator.clipboard && window.isSecureContext) {
+    void navigator.clipboard.writeText(text).catch(() => fallbackCopy(text));
+  } else {
+    fallbackCopy(text);
+  }
+}
+
+function fallbackCopy(text: string): void {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.append(ta);
+  ta.select();
+  try {
+    document.execCommand('copy');
+  } catch {
+    /* ignore */
+  }
+  ta.remove();
+}
+
+export function loadSettings(): { players: number; size: MapSize; difficulty: Difficulty; fog: boolean } {
+  try {
+    const raw = localStorage.getItem('antiyeah.settings');
+    if (raw) return JSON.parse(raw) as { players: number; size: MapSize; difficulty: Difficulty; fog: boolean };
+  } catch {
+    /* ignore */
+  }
+  return { players: 2, size: 'medium', difficulty: 'normal', fog: false };
+}
+
+export function saveSettings(s: { players: number; size: MapSize; difficulty: Difficulty; fog: boolean }): void {
+  localStorage.setItem('antiyeah.settings', JSON.stringify(s));
+}
+
+export type { Lang };
