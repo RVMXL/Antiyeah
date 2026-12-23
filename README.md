@@ -13,20 +13,23 @@
 - **Defense zones**: capitals and towers cover their hex and all six neighbours; a capture succeeds only when the attacker's power is strictly greater than the maximal defense on the target and all adjacent enemy hexes.
 - **Path movement and Merge Move**: a unit walks up to 4 hexes through its own province (BFS, not radius) and can strike an adjacent border hex; two units merge when the sum of their prices is 40 or less, and the merged unit keeps its move only if neither unit has acted yet.
 - **Province lifecycle like the original**: merging sums the treasuries and removes the redundant capital, cutting a province hands the whole treasury to the largest surviving part and spawns a new capital in the cut-off part, capturing a capital burns its treasury.
-- **Trees with their own lifecycle**: palms settle near the water (30%/turn next to a palm), pines cluster inland (20%/turn, two trees nearby), they block income and pay +3 coins when cut — by moving onto them, capturing them or recruiting straight on top of them.
+- **Trees with their own lifecycle**: palms settle near the water (30%/turn next to a palm), pines cluster inland (20%/turn, two trees nearby), they block income; cutting one peacefully (a unit entering a tree hex of its own province) pays +3 coins, while trees destroyed by a capture never pay — exactly like the original.
 - **Build & recruit from the province panel**: pick an option and click a highlighted hex; a unit can also be dropped directly onto a capturable enemy/neutral border hex (the original "build by attack").
-- **Skirmish vs AI**: 2–6 players, three map sizes, three difficulty levels and an optional fog of war.
-- **Multiplayer with separate players/bots settings**: the host sets the total seat count and how many of them are reserved for bots; empty human seats are played by the AI.
+- **Skirmish vs AI**: up to 8 sides (you + 1–7 bots), three map sizes, three difficulty levels, fog of war and a diplomacy toggle. Your color is picked from a ten-color palette; bots always take distinct ones.
+- **Multiplayer with independent humans/bots**: the host sets "Players (humans)" and "Bots" separately — the only limit is 8 sides in total, so two friends can easily gang up against a crowd of bots. Every seat picks a distinct color, empty human seats are played by the AI, and a disconnected player who rejoins gets their own seat and side back (a bot fills in while they are away).
 - **Serverless multiplayer** over WebRTC (Trystero): public lobbies with decentralized signaling, private rooms by code or link (`?room=CODE`) and a LAN / Radmin VPN mode that exchanges SDP offers by copy/paste — no internet required at all.
+- **Diplomacy mode** (optional, skirmish and multiplayer): everyone starts neutral, wars must be declared before attacking a player's hexes, peace and alliances are proposals that bots accept based on their strength, and a cooldown keeps relations from flipping every turn — mirroring the original diplomacy.
 - **Undo** of any action inside the current turn, zoom and pan with mouse and touch, full **RU/EN localization**.
 
 ## How to play
 
 1. **Goal** — capture the capitals of all other players. A province is a connected group of hexes of one color with its own treasury.
-2. **Economy** — every province hex brings +1 coin (the capital hex included); a farm hex brings +5, trees block income (+3 when a unit cuts them), a tower costs 1 and a strong tower costs 6 per turn. A province whose treasury is negative at the start of its turn is zeroed out and loses all of its units.
+2. **Economy** — every province hex brings +1 coin (the capital hex included); a farm hex brings +5, trees block income (+3 is paid only for a peaceful chop in your own province), a tower costs 1 and a strong tower costs 6 per turn. A province whose treasury is negative at the start of its turn is zeroed out and loses all of its units.
 3. **Movement** — a unit walks up to 4 hexes inside its province (path distance, not radius) and captures a neutral or enemy hex adjacent to its route if its power is strictly greater than the defense of the target and all adjacent enemy hexes. Capturing ends the unit's turn; lone units without friendly neighbours starve.
 4. **Merging** — click one unit, then a neighbour of the same province: if the sum of the prices is ≤ 40 they merge into a single stronger unit (10 → Peasant, 20 → Spearman, 30 → Baron, 40 → Knight). The merged unit keeps its move only if neither unit has acted yet.
 5. **Buildings** — click any hex of your province to open the panel, pick an option, then click a highlighted hex: farms must touch the capital or another farm, towers stand anywhere on your land, strong towers can be built fresh or upgrade an existing tower. Units are recruited the same way — and can be dropped straight onto capturable enemy or neutral border hexes.
+
+6. **Diplomacy** (when enabled in the settings) — everyone starts neutral. Click a foreign hex (or open the diplomacy panel) to declare war — only then can you attack that player. Propose peace or an alliance from the same panel: bots weigh their strength before answering, and a recent change starts a short cooldown.
 
 Hotkeys: `U` — undo, `Enter` — end turn, `Esc` — deselect. Mouse: left click — select/act, drag — pan, wheel — zoom. Touch: tap — select, one-finger drag — pan, pinch — zoom.
 

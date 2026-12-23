@@ -2,12 +2,12 @@ import './styles.css';
 import { Camera } from './render/camera';
 import { EMPTY_HIGHLIGHTS, Renderer, type Highlights } from './render/renderer';
 import { Hud, type Placement } from './ui/hud';
-import { Menu, randomCode, type MenuCallbacks } from './ui/menu';
+import { Menu, loadSettings, randomCode, type MenuCallbacks } from './ui/menu';
 import { getLang, t } from './ui/i18n';
 import { LocalSession, LobbyRoom, NetSession, type BaseSession, type GameAd, type SessionListener } from './net/session';
 import { LanTransport, TrysteroTransport } from './net/transport';
 import { UNIT_STATS, type Difficulty, type MapSize } from './core/constants';
-import { moveZone, neighbors, provinceHexes, recruitTargets } from './core/rules';
+import { moveZone, neighbors, provinceHexes, recruitTargets, relationBetween } from './core/rules';
 import type { Command, GameState, UnitType } from './core/types';
 
 interface AppSettings {
@@ -16,6 +16,8 @@ interface AppSettings {
   size: MapSize;
   difficulty: Difficulty;
   fog: boolean;
+  color: number;
+  dip: boolean;
 }
 
 const EMPTY_STATE: GameState = {
@@ -29,9 +31,21 @@ const EMPTY_STATE: GameState = {
   turn: 0,
   rng: 0,
   fog: false,
+  dipOn: false,
+  dip: {},
   winner: null,
   undo: [],
 };
+
+/** Persistent per-install identity: lets a disconnected player reclaim their seat. */
+function identityToken(): string {
+  let tok = localStorage.getItem('antiyeah.token');
+  if (!tok) {
+    tok = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    localStorage.setItem('antiyeah.token', tok);
+  }
+  return tok;
+}
 
 class App implements SessionListener, MenuCallbacks {
   private canvas: HTMLCanvasElement;
@@ -58,6 +72,7 @@ class App implements SessionListener, MenuCallbacks {
       endTurn: () => this.endTurn(),
       arm: (p) => this.arm(p),
       openMenu: () => this.backToMenu(),
+      dipAct: (act, to) => this.dipAct(act, to),
     });
     this.menu = new Menu(this);
     this.menu.adsProvider = () => (this.lobby ? this.lobby.list() : []);
@@ -116,6 +131,12 @@ class App implements SessionListener, MenuCallbacks {
     this.hud.toast(text);
   }
 
+  onDipOffer(from: number, act: 'peace' | 'friend', respond: (accept: boolean) => void): void {
+    const st = this.session?.state;
+    if (!st) return;
+    this.hud.showDipOffer(from, act, st, respond);
+  }
+
   onLobbyChange(): void {
     if (this.netSession) {
       const ns = this.netSession;
@@ -127,6 +148,7 @@ class App implements SessionListener, MenuCallbacks {
         code: this.privateCode,
         isHost: ns.mode === 'host',
         botSeats: ns.botSeats,
+        colors: ns.seatColors,
       });
     }
     if (this.menu.screen === 'lobby') {
@@ -157,26 +179,51 @@ class App implements SessionListener, MenuCallbacks {
 
   /* ----------------------------- menu ------------------------------ */
 
-  startSkirmish(bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
+  startSkirmish(bots: number, size: MapSize, difficulty: Difficulty, fog: boolean, color: number, dip: boolean): void {
     this.teardownSession();
     // One local human seat plus the configured bot opponents.
-    const session = new LocalSession({ players: Math.max(1, bots) + 1, size, difficulty, fog });
+    const session = new LocalSession({ players: Math.max(1, bots) + 1, size, difficulty, fog, dip, myColor: color });
     session.listener = this;
     this.session = session;
     this.enterGame();
   }
 
-  hostPublic(name: string, players: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
-    this.startHost({ name, players, bots, size, difficulty, fog }, null);
+  hostPublic(
+    name: string,
+    players: number,
+    bots: number,
+    size: MapSize,
+    difficulty: Difficulty,
+    fog: boolean,
+    color: number,
+    dip: boolean,
+  ): void {
+    this.startHost({ name, players, bots, size, difficulty, fog, color, dip }, null);
   }
 
-  hostPrivate(code: string, players: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean): void {
-    this.startHost({ name: 'Antiyeah', players, bots, size, difficulty, fog }, code);
+  hostPrivate(
+    code: string,
+    players: number,
+    bots: number,
+    size: MapSize,
+    difficulty: Difficulty,
+    fog: boolean,
+    color: number,
+    dip: boolean,
+  ): void {
+    this.startHost({ name: 'Antiyeah', players, bots, size, difficulty, fog, color, dip }, code);
   }
 
-  private startHost(settings: { name: string; players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean }, privateCode: string | null): void {
+  private startHost(
+    settings: { name: string; players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean; color: number; dip: boolean },
+    privateCode: string | null,
+  ): void {
     this.teardownSession();
-    const ns = new NetSession('host', settings, this);
+    const { color, dip, ...lobby } = settings;
+    const ns = new NetSession('host', { ...lobby, dip }, this);
+    ns.myToken = identityToken();
+    ns.myColor = color;
+    ns.seatColors[0] = color;
     this.netSession = ns;
     this.session = ns;
     if (privateCode) {
@@ -208,29 +255,40 @@ class App implements SessionListener, MenuCallbacks {
     this.teardownSession();
     this.lobby?.leave();
     this.lobby = null;
-    const ns = new NetSession('client', { players: ad.players, bots: 0, size: 'medium', difficulty: 'normal', fog: false }, this);
+    const saved = loadSettings();
+    const ns = new NetSession('client', { players: ad.players, bots: 0, size: 'medium', difficulty: 'normal', fog: false, dip: ad.dip === true }, this);
+    ns.myToken = identityToken();
+    ns.myColor = saved.color;
     this.netSession = ns;
     this.session = ns;
     const transport = new TrysteroTransport(ad.id);
     ns.attachGameTransport(transport, false);
-    transport.onPeerJoin(() => transport.send({ t: 'hello', name: this.userName() }));
-    transport.send({ t: 'hello', name: this.userName() });
+    transport.onPeerJoin(() => transport.send(this.helloMsg()));
+    transport.send(this.helloMsg());
     this.menu.open('lobby');
     this.onLobbyChange();
   }
 
   joinPrivate(code: string): void {
     this.teardownSession();
-    const ns = new NetSession('client', { players: 2, bots: 0, size: 'medium', difficulty: 'normal', fog: false }, this);
+    const saved = loadSettings();
+    const ns = new NetSession('client', { players: 2, bots: 0, size: 'medium', difficulty: 'normal', fog: false, dip: false }, this);
+    ns.myToken = identityToken();
+    ns.myColor = saved.color;
     this.netSession = ns;
     this.session = ns;
     this.privateCode = code;
     const transport = new TrysteroTransport(`p-${code}`);
     ns.attachGameTransport(transport, false);
-    transport.onPeerJoin(() => transport.send({ t: 'hello', name: this.userName() }));
-    transport.send({ t: 'hello', name: this.userName() });
+    transport.onPeerJoin(() => transport.send(this.helloMsg()));
+    transport.send(this.helloMsg());
     this.menu.open('lobby');
     this.onLobbyChange();
+  }
+
+  private helloMsg(): { t: 'hello'; name: string; token: string; color: number } {
+    const ns = this.netSession;
+    return { t: 'hello', name: this.userName(), token: ns?.myToken ?? '', color: ns?.myColor ?? 0 };
   }
 
   refreshLobby(): void {
@@ -252,7 +310,7 @@ class App implements SessionListener, MenuCallbacks {
   rematch(): void {
     if (this.session instanceof LocalSession) {
       const s = this.session.settings;
-      this.startSkirmish(s.players - 1, s.size, s.difficulty, s.fog);
+      this.startSkirmish(s.players - 1, s.size, s.difficulty, s.fog, s.myColor ?? 0, s.dip === true);
     } else if (this.session instanceof NetSession && this.session.mode === 'host') {
       this.netSession?.startGame();
       this.onStateChange();
@@ -290,7 +348,11 @@ class App implements SessionListener, MenuCallbacks {
 
   private async hostLanOffer(s: AppSettings): Promise<void> {
     this.teardownSession();
-    const ns = new NetSession('host', s, this);
+    const { color, dip, ...lobby } = s;
+    const ns = new NetSession('host', { ...lobby, dip }, this);
+    ns.myToken = identityToken();
+    ns.myColor = color;
+    ns.seatColors[0] = color;
     this.netSession = ns;
     this.session = ns;
     const lan = new LanTransport();
@@ -316,13 +378,17 @@ class App implements SessionListener, MenuCallbacks {
 
   private async joinLanOffer(offer: string): Promise<void> {
     this.teardownSession();
-    const ns = new NetSession('client', { players: 2, bots: 0, size: 'medium', difficulty: 'normal', fog: false }, this);
+    const saved = loadSettings();
+    const ns = new NetSession('client', { players: 2, bots: 0, size: 'medium', difficulty: 'normal', fog: false, dip: false }, this);
+    ns.myToken = identityToken();
+    ns.myColor = saved.color;
     this.netSession = ns;
     this.session = ns;
     const lan = new LanTransport();
     this.lan = lan;
     ns.attachGameTransport(lan, false);
     lan.onOpen(() => {
+      lan.send(this.helloMsg());
       this.hud.toast(t('mpConnected'));
       this.onLobbyChange();
     });
@@ -377,6 +443,23 @@ class App implements SessionListener, MenuCallbacks {
     this.hud.setSelected(null);
     this.runCommand({ t: 'end' });
     this.refreshHighlights();
+  }
+
+  /** Diplomatic action of the local player (war is instant, offers need consent). */
+  private dipAct(act: 'war' | 'peace' | 'friend', to: number): void {
+    if (!this.guardTurn()) return;
+    const st = this.session?.state;
+    if (!st) return;
+    const rel = relationBetween(st, st.cur, to);
+    if (act === 'war') {
+      this.runCommand({ t: 'dip', act, to });
+      this.hud.toast(t('warDeclared'));
+    } else if (act === 'peace' && rel === 'enemy') {
+      this.runCommand({ t: 'dip', act, to });
+    } else if (act === 'friend' && rel === 'neutral') {
+      this.runCommand({ t: 'dip', act, to });
+    }
+    this.onStateChange();
   }
 
   /* --------------------------- placement mode ------------------------ */
@@ -630,9 +713,10 @@ class App implements SessionListener, MenuCallbacks {
       }
     }
 
-    // Otherwise select a hex: any own hex opens the province panel.
+    // Otherwise select a hex: own hexes open the province panel, foreign
+    // player hexes open the diplomacy panel (war declaration).
     const hex = st.hexes[i];
-    if (hex.owner === st.cur) {
+    if (hex.owner === st.cur || (hex.owner >= 0 && st.dipOn)) {
       this.selected = i;
       this.hud.setSelected(i);
     } else {

@@ -1,10 +1,33 @@
-import { BUILDING_STATS, MOVE_RANGE, UNIT_STATS } from './constants';
+import { BUILDING_STATS, DIP_COOLDOWN, MOVE_RANGE, UNIT_STATS, type Relation } from './constants';
 import { hexDistance, HEX_DIRS } from './hex';
 import { Rng } from './rng';
 import type { GameState, Hex, Terrain } from './types';
 
 export function idx(state: GameState, q: number, r: number): number {
   return r * state.w + q;
+}
+
+/* --------------------------- diplomacy --------------------------- */
+
+function dipKey(a: number, b: number): string {
+  return a < b ? `${a}-${b}` : `${b}-${a}`;
+}
+
+/** Relation between two players; everyone is neutral until told otherwise. */
+export function relationBetween(state: GameState, a: number, b: number): Relation {
+  if (a === b) return 'friend';
+  return state.dip[dipKey(a, b)]?.rel ?? 'neutral';
+}
+
+/** Can `a` change the relation with `b` right now (cooldown gate)? */
+export function dipReady(state: GameState, a: number, b: number): boolean {
+  const e = state.dip[dipKey(a, b)];
+  return !e || state.turn >= e.cd;
+}
+
+/** Set the relation of a pair and start a fresh cooldown. */
+export function setRelation(state: GameState, a: number, b: number, rel: Relation): void {
+  state.dip[dipKey(a, b)] = { rel, cd: state.turn + DIP_COOLDOWN };
 }
 
 export function qOf(state: GameState, i: number): number {
@@ -116,8 +139,17 @@ export function defenseAt(state: GameState, target: number, attacker: number): n
   return max;
 }
 
-/** A unit attacks any hex when its power is 4 (knight); otherwise strictly greater defense. */
+/**
+ * A unit attacks any hex when its power is 4 (knight); otherwise strictly
+ * greater defense. In diplomacy mode a player's hexes can only be attacked
+ * while at war — neutral and friendly players are untouchable, neutral land
+ * is always fair game (original rule).
+ */
 export function canAttack(state: GameState, target: number, attacker: number, power: number): boolean {
+  if (state.dipOn) {
+    const owner = state.hexes[target].owner;
+    if (owner >= 0 && owner !== attacker && relationBetween(state, attacker, owner) !== 'enemy') return false;
+  }
   if (power === 4) return true;
   return power > defenseAt(state, target, attacker);
 }

@@ -1,5 +1,16 @@
 import { UNIT_STATS, BUILDING_STATS, type Difficulty } from './constants';
-import { canAttack, captureTargets, moveZone, neighbors, provinceHexes, provinceIncome, distance, farmPrice } from './rules';
+import {
+  canAttack,
+  captureTargets,
+  dipReady,
+  moveZone,
+  neighbors,
+  provinceHexes,
+  provinceIncome,
+  distance,
+  farmPrice,
+  relationBetween,
+} from './rules';
 import type { Command, GameState, UnitType } from './types';
 
 /**
@@ -210,6 +221,128 @@ function pickCaptureRecruitSpot(
   }
   candidates.sort((a, b) => b.score - a.score);
   return candidates.length > 0 ? candidates[0].i : undefined;
+}
+
+/* ------------------------- diplomacy AI ------------------------- */
+
+/** Rough military potential of a player: how many hexes they hold. */
+export function playerPower(state: GameState, p: number): number {
+  let n = 0;
+  for (const hex of state.hexes) if (hex.owner === p) n++;
+  return n;
+}
+
+function bordersPlayer(state: GameState, a: number, b: number): boolean {
+  for (let i = 0; i < state.hexes.length; i++) {
+    if (state.hexes[i].owner !== a) continue;
+    for (const n of neighbors(state, i)) {
+      if (state.hexes[n].owner === b) return true;
+    }
+  }
+  return false;
+}
+
+export interface DipAction {
+  /** An authoritative relation change to apply as a command. */
+  cmd?: Command;
+  /** A proposal aimed at a human player (needs their answer). */
+  offer?: { to: number; act: 'peace' | 'friend' };
+}
+
+/**
+ * Turn-start diplomacy of an AI player, in the spirit of the original
+ * DiplomaticAI: propose peace when losing (or fighting on several fronts),
+ * befriend strong neutral players, declare war on weaker bordering rivals.
+ */
+export function aiDipActions(state: GameState, me: number, difficulty: Difficulty): DipAction[] {
+  const out: DipAction[] = [];
+  if (!state.dipOn) return out;
+  const mePower = playerPower(state, me);
+  const rivals: number[] = [];
+  for (let p = 0; p < state.players.length; p++) {
+    if (p !== me && !state.players[p].dead) rivals.push(p);
+  }
+
+  let wars = 0;
+  for (const r of rivals) {
+    if (relationBetween(state, me, r) === 'enemy') wars++;
+  }
+
+  // Peace first: being at war with several players or losing the race is a
+  // good reason to stop one war.
+  for (const r of rivals) {
+    if (relationBetween(state, me, r) !== 'enemy' || !dipReady(state, me, r)) continue;
+    const rp = playerPower(state, r);
+    const otherWars = wars - 1;
+    if (rp > mePower * 1.25 || (otherWars >= 2 && rp >= mePower * 0.6)) {
+      if (state.players[r].kind === 'ai') {
+        if (aiAcceptsDip(state, r, me, 'peace')) {
+          out.push({ cmd: { t: 'dip', act: 'peace', to: r } });
+          wars--;
+        }
+      } else {
+        out.push({ offer: { to: r, act: 'peace' } });
+        wars--;
+      }
+    }
+  }
+
+  // Friendship: pick one strong neutral player (hard AI is more eager).
+  if (difficulty !== 'easy' && !out.some((a) => a.offer)) {
+    let best = -1;
+    let bestPower = 0;
+    for (const r of rivals) {
+      if (relationBetween(state, me, r) !== 'neutral' || !dipReady(state, me, r)) continue;
+      const rp = playerPower(state, r);
+      if (rp >= mePower && rp > bestPower) {
+        best = r;
+        bestPower = rp;
+      }
+    }
+    if (best >= 0) {
+      if (state.players[best].kind === 'ai') {
+        if (aiAcceptsDip(state, best, me, 'friend')) out.push({ cmd: { t: 'dip', act: 'friend', to: best } });
+      } else {
+        out.push({ offer: { to: best, act: 'friend' } });
+      }
+    }
+  }
+
+  // War: one new front per turn, against a weaker bordering rival. Easy bots
+  // pick only clearly weaker targets, hard bots are bold.
+  const limit = difficulty === 'easy' ? 0.65 : difficulty === 'normal' ? 0.9 : 1.2;
+  if (wars < 2) {
+    let target = -1;
+    let bestScore = -Infinity;
+    for (const r of rivals) {
+      if (relationBetween(state, me, r) !== 'neutral' || !dipReady(state, me, r)) continue;
+      if (!bordersPlayer(state, me, r)) continue;
+      const rp = playerPower(state, r);
+      if (rp > mePower * limit) continue;
+      // Prefer richer targets: more land to grab.
+      const score = mePower - rp + rp * 0.01;
+      if (score > bestScore) {
+        bestScore = score;
+        target = r;
+      }
+    }
+    if (target >= 0) out.push({ cmd: { t: 'dip', act: 'war', to: target } });
+  }
+
+  return out;
+}
+
+/** Would the AI player `target` accept a proposal from `from`? */
+export function aiAcceptsDip(state: GameState, target: number, from: number, act: 'peace' | 'friend'): boolean {
+  const tp = playerPower(state, target);
+  const fp = playerPower(state, from);
+  if (act === 'peace') {
+    // A side that is clearly winning keeps fighting; a struggling one agrees.
+    return tp < fp * 1.3;
+  }
+  if (relationBetween(state, target, from) !== 'neutral') return false;
+  // Alliance is for peers, not for much weaker players.
+  return fp >= tp * 0.7;
 }
 
 function pickFarmSpot(state: GameState, hexList: number[]): number | null {

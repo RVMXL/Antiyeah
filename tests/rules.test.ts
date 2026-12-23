@@ -3,7 +3,7 @@ import { generateSkirmish, type SkirmishSettings } from '../src/core/mapgen';
 import { applyCommand } from '../src/core/commands';
 import { endTurn, provinceIncome, defenseAt, reachableHexes, captureTargets } from '../src/core/rules';
 import { rebuildProvinces } from '../src/core/provinces';
-import { aiPlayTurn } from '../src/core/ai';
+import { aiAcceptsDip, aiDipActions, aiPlayTurn, playerPower } from '../src/core/ai';
 import { serializeState, deserializeState } from '../src/net/protocol';
 import { START_MONEY, UNIT_STATS } from '../src/core/constants';
 import type { GameState } from '../src/core/types';
@@ -34,6 +34,8 @@ function blank(w = 10, h = 6): GameState {
     turn: 0,
     rng: 12345,
     fog: false,
+    dipOn: false,
+    dip: {},
     winner: null,
     undo: [],
   };
@@ -143,25 +145,65 @@ describe('economy', () => {
     expect(state.treasury[0]).toBe(100 - 10); // no reward for a neutral tree
   });
 
-  it('pays the tree reward to the enemy province when capturing its tree hex', () => {
+  it('pays nothing when capturing an enemy tree hex (original rule)', () => {
     const state = blank();
     makeProvince(state, 2, 2, 5, 0, 0, 100);
     makeProvince(state, 2, 4, 5, 1, 1, 50);
-    const enemyTree = 2 * state.w + 2; // enemy-owned hex below our row? use row above
-    // put a tree on an enemy hex adjacent to our province: row r=3 is between
+    // an enemy hex with a tree adjacent to our province row
     const target = 3 * state.w + 2;
     state.hexes[target].owner = 1;
     state.hexes[target].prov = 1;
     state.hexes[target].tree = 1;
     state.hexes[target].bld = null;
-    void enemyTree;
     const castle = state.hexes.findIndex((h) => h.bld === 'castle' && h.owner === 0);
     state.hexes[castle].unit = { type: 'spearman', moved: false };
     const res = applyCommand(state, { t: 'capture', from: castle, to: target });
     expect(res.ok).toBe(true);
     expect(state.hexes[target].tree).toBe(0);
-    expect(state.treasury[1]).toBe(50 + 3); // enemy got the cut reward
+    expect(state.treasury[1]).toBe(50); // no reward: captures never pay
+    expect(state.treasury[0]).toBe(100); // the capturer does not get paid either
     expect(state.hexes[target].owner).toBe(0);
+  });
+
+  it('diplomacy: peaceful players cannot be attacked until war is declared', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    makeProvince(state, 2, 4, 5, 1, 1, 50);
+    state.dipOn = true;
+    for (let a = 0; a < 2; a++) for (let b = a + 1; b < 2; b++) state.dip[`${a}-${b}`] = { rel: 'neutral', cd: 0 };
+    state.cur = 0;
+    const castle = state.hexes.findIndex((h) => h.bld === 'castle' && h.owner === 0);
+    state.hexes[castle].unit = { type: 'knight', moved: false };
+    const target = 3 * state.w + 2;
+    state.hexes[target].owner = 1;
+    state.hexes[target].prov = 1;
+    // neutral: even a knight cannot attack
+    expect(applyCommand(state, { t: 'capture', from: castle, to: target }).ok).toBe(false);
+    // declare war, now the attack works
+    expect(applyCommand(state, { t: 'dip', act: 'war', to: 1 }).ok).toBe(true);
+    expect(applyCommand(state, { t: 'capture', from: castle, to: target }).ok).toBe(true);
+    expect(state.hexes[target].owner).toBe(0);
+    // cooldown: no second relation change with the same pair this round
+    expect(applyCommand(state, { t: 'dip', act: 'peace', to: 1 }).ok).toBe(false);
+  });
+
+  it('diplomacy: alliances cannot be attacked and serialize through the wire', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100);
+    makeProvince(state, 2, 4, 5, 1, 1, 50);
+    state.dipOn = true;
+    state.dip['0-1'] = { rel: 'friend', cd: 0 };
+    state.cur = 0;
+    const castle = state.hexes.findIndex((h) => h.bld === 'castle' && h.owner === 0);
+    state.hexes[castle].unit = { type: 'knight', moved: false };
+    const target = 3 * state.w + 2;
+    state.hexes[target].owner = 1;
+    state.hexes[target].prov = 1;
+    expect(applyCommand(state, { t: 'capture', from: castle, to: target }).ok).toBe(false);
+    const round = deserializeState(JSON.parse(JSON.stringify(serializeState(state))) as never);
+    expect(round.dipOn).toBe(true);
+    expect(round.dip['0-1'].rel).toBe('friend');
+    expect(applyCommand(round, { t: 'capture', from: castle, to: target }).ok).toBe(false);
   });
 
   it('upgrades a tower into a strong tower, but not a castle into one', () => {
@@ -475,5 +517,50 @@ describe('AI and serialization', () => {
     expect(UNIT_STATS.knight.cost).toBe(40);
     expect(UNIT_STATS.knight.power).toBe(4);
     expect(UNIT_STATS.knight.defense).toBe(3);
+  });
+});
+
+describe('colors and diplomacy settings', () => {
+  it('gives every side a distinct color and honors the local pick', () => {
+    const state = generateSkirmish({ players: 6, size: 'small', difficulty: 'normal', fog: false, seed: 7, myColor: 4 });
+    expect(state.players[0].color).toBe(4);
+    const seen = new Set<number>();
+    for (const p of state.players) {
+      expect(seen.has(p.color)).toBe(false);
+      seen.add(p.color);
+    }
+  });
+
+  it('starts diplomacy mode fully neutral', () => {
+    const state = generateSkirmish({ players: 3, size: 'small', difficulty: 'normal', fog: false, seed: 7, dip: true });
+    expect(state.dipOn).toBe(true);
+    expect(Object.keys(state.dip).length).toBe(3); // 3 pairs of 3 players
+    for (const key of Object.keys(state.dip)) expect(state.dip[key].rel).toBe('neutral');
+    const plain = generateSkirmish({ players: 3, size: 'small', difficulty: 'normal', fog: false, seed: 7 });
+    expect(plain.dipOn).toBe(false);
+    expect(Object.keys(plain.dip).length).toBe(0);
+  });
+});
+
+describe('diplomacy AI', () => {
+  it('weak AI accepts peace, strong AI refuses and declares war on borders', () => {
+    const state = blank();
+    makeProvince(state, 2, 2, 5, 0, 0, 100); // player 0: 5 hexes
+    makeProvince(state, 2, 3, 5, 1, 1, 50); // player 1: 5 hexes, borders player 0
+    state.dipOn = true;
+    state.dip['0-1'] = { rel: 'enemy', cd: 0 };
+    expect(playerPower(state, 0)).toBe(5);
+    // equal strength: the AI side is not clearly losing → takes the peace
+    expect(aiAcceptsDip(state, 1, 0, 'peace')).toBe(true);
+    // make the AI twice as strong: now it keeps fighting
+    makeProvince(state, 2, 5, 5, 1, 2, 50);
+    expect(aiAcceptsDip(state, 1, 0, 'peace')).toBe(false);
+    // neutral relations, hard AI borders a weaker player → declares war
+    state.dip['0-1'] = { rel: 'neutral', cd: 0 };
+    state.cur = 1;
+    const acts = aiDipActions(state, 1, 'hard');
+    expect(acts.some((a) => a.cmd && a.cmd.t === 'dip' && a.cmd.act === 'war' && a.cmd.to === 0)).toBe(true);
+    // the declared war goes through the command pipeline
+    expect(applyCommand(state, { t: 'dip', act: 'war', to: 0 }).ok).toBe(true);
   });
 });

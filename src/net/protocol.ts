@@ -10,11 +10,14 @@ export interface SerializedState {
   turn: number;
   rng: number;
   fog: boolean;
+  dipOn: boolean;
   winner: number | null;
   players: Array<{ name: string; color: number; kind: string; dead: boolean }>;
   /** province id -> coins */
   tr: Record<string, number>;
   nextProv: number;
+  /** diplomacy: "a-b" -> [relation, cooldown turn]; empty when dip is off */
+  dip: Record<string, [string, number]>;
   /** hexes as tuples: [terrain, tree, owner, prov, unit, moved, bld] */
   hx: number[][];
 }
@@ -41,6 +44,8 @@ export function serializeState(state: GameState): SerializedState {
   ]);
   const tr: Record<string, number> = {};
   for (const key of Object.keys(state.treasury)) tr[key] = state.treasury[Number(key)];
+  const dip: Record<string, [string, number]> = {};
+  for (const key of Object.keys(state.dip ?? {})) dip[key] = [state.dip[key].rel, state.dip[key].cd];
   return {
     v: 1,
     w: state.w,
@@ -49,10 +54,12 @@ export function serializeState(state: GameState): SerializedState {
     turn: state.turn,
     rng: state.rng,
     fog: state.fog,
+    dipOn: state.dipOn,
     winner: state.winner,
     players: state.players.map((p) => ({ name: p.name, color: p.color, kind: p.kind, dead: p.dead })),
     tr,
     nextProv: state.nextProv,
+    dip,
     hx,
   };
 }
@@ -71,6 +78,8 @@ export function deserializeState(s: SerializedState): GameState {
   });
   const treasury: Record<number, number> = {};
   for (const key of Object.keys(s.tr)) treasury[Number(key)] = s.tr[key];
+  const dip: Record<string, { rel: 'neutral' | 'friend' | 'enemy'; cd: number }> = {};
+  for (const key of Object.keys(s.dip ?? {})) dip[key] = { rel: s.dip[key][0] as 'neutral' | 'friend' | 'enemy', cd: s.dip[key][1] };
   return {
     w: s.w,
     h: s.h,
@@ -82,26 +91,33 @@ export function deserializeState(s: SerializedState): GameState {
     turn: s.turn,
     rng: s.rng,
     fog: s.fog,
+    dipOn: s.dipOn === true,
+    dip,
     winner: s.winner,
     undo: [],
   };
 }
 
 export interface LobbySettings {
+  /** Total sides on the map: humans + bots. */
   players: number;
   /** AI seats among the players; the rest are for humans. */
   bots: number;
   size: 'small' | 'medium' | 'large';
   difficulty: 'easy' | 'normal' | 'hard';
   fog: boolean;
+  /** Diplomacy mode on the map. */
+  dip: boolean;
 }
 
 export type NetMsg =
-  | { t: 'hello'; name: string }
-  | { t: 'welcome'; seat: number; settings: LobbySettings; names: string[] }
+  | { t: 'hello'; name: string; token: string; color: number }
+  | { t: 'welcome'; seat: number; settings: LobbySettings; names: string[]; colors: number[]; tokens: string[] }
   | { t: 'start'; s: SerializedState; names: string[] }
   | { t: 'state'; s: SerializedState }
   | { t: 'cmd'; c: Command; from: number }
+  | { t: 'dipOffer'; act: 'peace' | 'friend'; from: number }
+  | { t: 'dipResp'; act: 'peace' | 'friend'; from: number; to: number; accept: boolean }
   | { t: 'reject'; why: string };
 
 /** Advertisement of an open public game inside the lobby room. */
@@ -111,4 +127,5 @@ export interface GameAd {
   seats: number;
   taken: number;
   players: number;
+  dip?: boolean;
 }

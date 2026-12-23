@@ -47,6 +47,10 @@ export interface GameState {
   rng: number;
   fog: boolean;
   winner: number | null;
+  /** Diplomacy mode: relations between every pair of players. */
+  dipOn: boolean;
+  /** "a-b" (a<b) -> relation and cooldown turn (next change allowed at state.turn >= cd). */
+  dip: Record<string, { rel: import('./constants').Relation; cd: number }>;
   /** Undo snapshots (JSON strings of the state without the undo stack). */
   undo: string[];
 }
@@ -58,5 +62,6 @@ export type Command =
   | { t: 'merge'; from: number; to: number }
   | { t: 'recruit'; at: number; unit: UnitType }
   | { t: 'build'; at: number; bld: 'farm' | 'tower' | 'strong' }
+  | { t: 'dip'; act: 'war' | 'peace' | 'friend'; to: number }
   | { t: 'undo' }
   | { t: 'end' };

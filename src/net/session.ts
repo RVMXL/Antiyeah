@@ -1,6 +1,8 @@
 import { generateSkirmish, type SkirmishSettings } from '../core/mapgen';
 import { applyCommand } from '../core/commands';
-import { aiPlayTurn } from '../core/ai';
+import { aiAcceptsDip, aiDipActions, aiPlayTurn } from '../core/ai';
+import { DIP_COOLDOWN, PLAYER_COLORS } from '../core/constants';
+import { relationBetween, setRelation } from '../core/rules';
 import { serializeState, deserializeState, type LobbySettings, type NetMsg, type GameAd } from './protocol';
 import { LanTransport, TrysteroTransport, type Transport } from './transport';
 import { joinRoom } from 'trystero';
@@ -12,6 +14,8 @@ export interface SessionListener {
   onLobbyChange(): void;
   onConnected(): void;
   onGameOver(): void;
+  /** An AI (or remote player) proposed peace/friendship to the local human. */
+  onDipOffer(from: number, act: 'peace' | 'friend', respond: (accept: boolean) => void): void;
 }
 
 export type SessionMode = 'local' | 'host' | 'client';
@@ -57,6 +61,15 @@ export abstract class BaseSession {
       if (!st || st.winner !== null) return;
       if (!seatCheck(st.cur)) return;
       const cur = st.cur;
+      // Turn-start diplomacy: wars, peace and friendship proposals.
+      for (const a of aiDipActions(st, cur, difficulty)) {
+        if (a.cmd) {
+          this.applyAiCommand(a.cmd, cur);
+          this.listener?.onStateChange();
+        } else if (a.offer) {
+          this.handleAiDipOffer(cur, a.offer.to, a.offer.act);
+        }
+      }
       const cmds = aiPlayTurn(st, cur, difficulty);
       let i = 0;
       const step = (): void => {
@@ -73,6 +86,47 @@ export abstract class BaseSession {
       this.aiTimer = window.setTimeout(step, 350);
     };
     this.aiTimer = window.setTimeout(tick, 300);
+  }
+
+  /** Route an AI proposal to a human player: a local dialog or a net offer. */
+  protected handleAiDipOffer(from: number, to: number, act: 'peace' | 'friend'): void {
+    if (!this.state) return;
+    const respond = (accept: boolean): void => {
+      this.resolveAiDipOffer(from, to, act, accept);
+    };
+    if (this.state.players[to].kind === 'local') {
+      this.listener?.onDipOffer(from, act, respond);
+    } else {
+      this.sendDipOfferToSeat(from, to, act, respond);
+    }
+  }
+
+  /** Overridden by NetSession: local sessions resolve immediately. */
+  protected sendDipOfferToSeat(
+    from: number,
+    to: number,
+    act: 'peace' | 'friend',
+    respond: (accept: boolean) => void,
+  ): void {
+    void from;
+    void to;
+    void act;
+    void respond;
+  }
+
+  /** Apply the answer to a pending proposal (host authority). */
+  protected resolveAiDipOffer(from: number, to: number, act: 'peace' | 'friend', accept: boolean): void {
+    const st = this.state;
+    if (!st || !st.dipOn) return;
+    if (accept) {
+      const rel = relationBetween(st, from, to);
+      if (act === 'peace' && rel === 'enemy') setRelation(st, from, to, 'neutral');
+      if (act === 'friend' && rel === 'neutral') setRelation(st, from, to, 'friend');
+    } else {
+      const key = from < to ? `${from}-${to}` : `${to}-${from}`;
+      if (st.dip[key]) st.dip[key].cd = st.turn + DIP_COOLDOWN;
+    }
+    this.listener?.onStateChange();
   }
 
   protected applyAiCommand(cmd: Command, seat: number): void {
@@ -123,6 +177,16 @@ export class LocalSession extends BaseSession {
       this.listener?.onToast('notYourTurn');
       return;
     }
+    if (cmd.t === 'dip' && cmd.act !== 'war') {
+      // Proposals to a bot need the bot's consent (original diplomacy flow).
+      const target = this.state?.players[cmd.to];
+      if (target && target.kind === 'ai' && this.state) {
+        if (!aiAcceptsDip(this.state, cmd.to, this.myPlayer ?? 0, cmd.act)) {
+          this.listener?.onToast('offerRejected');
+          return;
+        }
+      }
+    }
     const ok = this.applyLocal(cmd);
     if (ok && cmd.t === 'end') this.stopAi();
     this.listener?.onStateChange();
@@ -151,13 +215,21 @@ export class NetSession extends BaseSession {
   transport: Transport | null = null;
   lobby: LobbyRoom | null = null;
   settings: LobbySettings;
-  seats: Array<string | null> = []; // peerId per seat (null = AI)
+  seats: Array<string | null> = []; // peerId per seat (null = open / AI)
   /** Seats reserved for bots: joining humans never take them. */
   botSeats: boolean[] = [];
   names: string[] = [];
+  /** Chosen palette index per seat (-1 = not chosen yet). */
+  seatColors: number[] = [];
+  /** Persistent identity token per seat: lets a disconnected player return. */
+  seatTokens: Array<string | null> = [];
+  /** Pending diplomacy proposals: target seat -> offer. */
+  pendingDip = new Map<number, { act: 'peace' | 'friend'; from: number }>();
   connected = false;
   started = false;
   roomId = '';
+  myToken = '';
+  myColor = -1;
 
   constructor(mode: 'host' | 'client', settings: LobbySettings, listener: SessionListener) {
     super();
@@ -165,6 +237,8 @@ export class NetSession extends BaseSession {
     this.settings = settings;
     this.listener = listener;
     this.seats = new Array<string | null>(settings.players).fill(null);
+    this.seatColors = new Array<number>(settings.players).fill(-1);
+    this.seatTokens = new Array<string | null>(settings.players).fill(null);
     this.names = defaultNames(settings.players);
     const bots = Math.max(0, Math.min(settings.bots ?? 0, settings.players - 1));
     this.botSeats = new Array<boolean>(settings.players).fill(false);
@@ -193,6 +267,7 @@ export class NetSession extends BaseSession {
       const seat = this.seats.indexOf(peerId);
       if (seat >= 0) {
         this.seats[seat] = null;
+        this.pendingDip.delete(seat);
         this.names[seat] = defaultNames(this.settings.players)[seat];
         if (this.started && this.state) {
           this.state.players[seat].kind = 'ai';
@@ -228,24 +303,40 @@ export class NetSession extends BaseSession {
   private handleHostMessage(msg: NetMsg, from: string): void {
     switch (msg.t) {
       case 'hello': {
-        let seat = this.seats.indexOf(from);
+        // A returning player with a known token keeps their seat and side —
+        // even in the middle of a running game.
+        let seat = msg.token ? this.seatTokens.indexOf(msg.token) : -1;
         if (seat < 0) {
-          seat = this.seats.findIndex((s, i) => s === null && !this.botSeats[i]);
+          seat = this.seats.indexOf(from);
           if (seat < 0) {
-            this.transport?.send({ t: 'reject', why: 'roomFull' }, from);
-            return;
+            seat = this.seats.findIndex((s, i) => s === null && !this.botSeats[i]);
+            if (seat < 0) {
+              this.transport?.send({ t: 'reject', why: 'roomFull' }, from);
+              return;
+            }
+            this.seatTokens[seat] = msg.token || null;
           }
-          this.seats[seat] = from;
-          this.names[seat] = msg.name.slice(0, 24) || `P${seat + 1}`;
+        }
+        this.seats[seat] = from;
+        this.names[seat] = msg.name.slice(0, 24) || `P${seat + 1}`;
+        // Grant the preferred color when free, otherwise the first free one.
+        const taken = new Set<number>(this.seatColors.filter((c, i) => i !== seat && c >= 0));
+        if (msg.color >= 0 && msg.color < PLAYER_COLORS.length && !taken.has(msg.color)) {
+          this.seatColors[seat] = msg.color;
+        } else {
+          let c = 0;
+          while (c < PLAYER_COLORS.length && taken.has(c)) c++;
+          this.seatColors[seat] = c % PLAYER_COLORS.length;
         }
         this.transport?.send(
-          { t: 'welcome', seat, settings: this.settings, names: this.names },
+          { t: 'welcome', seat, settings: this.settings, names: this.names, colors: this.seatColors, tokens: [] },
           from,
         );
         if (this.started && this.state) {
+          // The seat was played by AI while away: hand it back.
           this.state.players[seat].kind = 'remote';
           this.transport?.send({ t: 'start', s: serializeState(this.state), names: this.names }, from);
-          this.transport?.send({ t: 'state', s: serializeState(this.state) }, from);
+          this.broadcast({ t: 'state', s: serializeState(this.state) });
         }
         this.listener?.onLobbyChange();
         break;
@@ -255,6 +346,17 @@ export class NetSession extends BaseSession {
         const seat = this.seats.indexOf(from);
         if (seat < 0) return;
         this.applyRemoteCommand(msg.c, seat);
+        break;
+      }
+      case 'dipResp': {
+        if (!this.started || !this.state) return;
+        const seat = this.seats.indexOf(from);
+        if (seat < 0) return;
+        const pending = this.pendingDip.get(seat);
+        if (!pending || pending.act !== msg.act || pending.from !== msg.from) return;
+        this.pendingDip.delete(seat);
+        this.resolveAiDipOffer(pending.from, seat, pending.act, msg.accept);
+        this.broadcast({ t: 'state', s: serializeState(this.state) });
         break;
       }
       default:
@@ -268,6 +370,8 @@ export class NetSession extends BaseSession {
         this.myPlayer = msg.seat;
         this.settings = msg.settings;
         this.names = msg.names;
+        this.seatColors = msg.colors;
+        this.myColor = msg.colors[msg.seat] ?? -1;
         this.connected = true;
         this.listener?.onLobbyChange();
         this.listener?.onConnected();
@@ -297,6 +401,19 @@ export class NetSession extends BaseSession {
         if (this.state.winner !== null) this.listener?.onGameOver();
         break;
       }
+      case 'dipOffer': {
+        // The host relays a proposal to this human seat; answer flows back.
+        this.listener?.onDipOffer(msg.from, msg.act, (accept) => {
+          this.transport?.send({
+            t: 'dipResp',
+            act: msg.act,
+            from: msg.from,
+            to: this.myPlayer ?? -1,
+            accept,
+          });
+        });
+        break;
+      }
       case 'reject': {
         this.listener?.onToast(msg.why);
         break;
@@ -311,6 +428,29 @@ export class NetSession extends BaseSession {
   private applyRemoteCommand(cmd: Command, seat: number): void {
     if (!this.state) return;
     if (this.state.winner !== null && cmd.t !== 'undo') return;
+    // Diplomacy proposals aimed at a human need the target's consent; ones
+    // aimed at a bot need the bot's approval (original flow).
+    if (cmd.t === 'dip' && (cmd.act === 'peace' || cmd.act === 'friend')) {
+      const target = this.state.players[cmd.to];
+      if (!target || target.dead) {
+        this.transport?.send({ t: 'reject', why: 'invalid' }, this.seats[seat] ?? '');
+        return;
+      }
+      if (target.kind !== 'ai') {
+        if (this.pendingDip.has(cmd.to)) {
+          this.transport?.send({ t: 'reject', why: 'offerPending' }, this.seats[seat] ?? '');
+          return;
+        }
+        this.pendingDip.set(cmd.to, { act: cmd.act, from: seat });
+        const peer = this.seats[cmd.to];
+        if (peer) this.transport?.send({ t: 'dipOffer', act: cmd.act, from: seat }, peer);
+        return;
+      }
+      if (!aiAcceptsDip(this.state, cmd.to, seat, cmd.act)) {
+        this.transport?.send({ t: 'reject', why: 'offerRejected' }, this.seats[seat] ?? '');
+        return;
+      }
+    }
     if (cmd.t === 'end' || cmd.t === 'undo' || this.isSeatTurn(seat)) {
       const ok = this.applyLocal(cmd, cmd.t !== 'undo');
       if (ok) {
@@ -353,13 +493,28 @@ export class NetSession extends BaseSession {
       size: this.settings.size,
       difficulty: this.settings.difficulty,
       fog: this.settings.fog,
+      dip: this.settings.dip,
     };
     const state = generateSkirmish(settings);
+    // Humans keep the color they picked in the lobby; bots and unfilled
+    // human seats take distinct colors from the rest of the palette.
+    const used = new Set<number>();
+    for (let i = 0; i < state.players.length; i++) {
+      if (this.seats[i] !== null && this.seatColors[i] >= 0) used.add(this.seatColors[i]);
+    }
+    let next = 0;
     for (let i = 0; i < state.players.length; i++) {
       let kind: PlayerKind = 'ai';
       if (i === 0) kind = 'local';
       else if (this.seats[i] !== null) kind = 'remote';
       state.players[i].kind = kind;
+      if (this.seats[i] !== null && this.seatColors[i] >= 0) {
+        state.players[i].color = this.seatColors[i];
+      } else {
+        while (used.has(next) && next < PLAYER_COLORS.length) next++;
+        state.players[i].color = next % PLAYER_COLORS.length;
+        used.add(state.players[i].color);
+      }
       state.players[i].name = this.botSeats[i] && this.seats[i] === null ? `Bot ${i + 1}` : this.names[i];
     }
     this.state = state;
@@ -367,6 +522,23 @@ export class NetSession extends BaseSession {
     this.started = true;
     this.broadcast({ t: 'start', s: serializeState(state), names: this.names });
     this.listener?.onStateChange();
+  }
+
+  /** Relay an AI proposal to a remote human seat and wait for the answer. */
+  protected sendDipOfferToSeat(
+    from: number,
+    to: number,
+    act: 'peace' | 'friend',
+    respond: (accept: boolean) => void,
+  ): void {
+    const peer = this.seats[to];
+    if (!peer || this.pendingDip.has(to)) {
+      respond(false);
+      return;
+    }
+    void respond; // the answer arrives as a dipResp message
+    this.pendingDip.set(to, { act, from });
+    this.transport?.send({ t: 'dipOffer', act, from }, peer);
   }
 
   sendCommand(cmd: Command): void {

@@ -1,5 +1,5 @@
 import { BUILDING_STATS, COST_TO_UNIT, UNIT_STATS } from './constants';
-import { canAttack, farmPrice, moveZone, neighbors, endTurn, undoLast, snapshot, provinceHexes } from './rules';
+import { canAttack, dipReady, farmPrice, moveZone, neighbors, relationBetween, setRelation, endTurn, undoLast, snapshot, provinceHexes } from './rules';
 import { rebuildProvinces } from './provinces';
 import type { Command, GameState, UnitType } from './types';
 
@@ -42,6 +42,8 @@ function execCommand(state: GameState, cmd: Command, opts?: { noUndo?: boolean }
       return tryRecruit(state, cmd.at, cmd.unit);
     case 'build':
       return tryBuild(state, cmd.at, cmd.bld);
+    case 'dip':
+      return tryDip(state, cmd.act, cmd.to);
     case 'undo':
       return { ok: undoLast(state) };
     case 'end':
@@ -52,7 +54,41 @@ function execCommand(state: GameState, cmd: Command, opts?: { noUndo?: boolean }
   }
 }
 
-/** Chop reward goes to the province owning the hex at that moment. */
+/**
+ * Authoritative diplomatic action of the current player towards `to`.
+ * War is declared instantly; peace and friendship arrive here only after the
+ * target side accepted the proposal (the callers gate that).
+ */
+function tryDip(state: GameState, act: 'war' | 'peace' | 'friend', to: number): ApplyResult {
+  if (!state.dipOn) return { ok: false, err: 'diplomacy is off' };
+  if (to < 0 || to >= state.players.length || to === state.cur) return { ok: false, err: 'bad target' };
+  if (state.players[to].dead) return { ok: false, err: 'target is dead' };
+  const rel = relationBetween(state, state.cur, to);
+  if (!dipReady(state, state.cur, to)) return { ok: false, err: 'diplomacy cooldown' };
+  if (act === 'war') {
+    if (rel === 'enemy') return { ok: false, err: 'already at war' };
+    setRelation(state, state.cur, to, 'enemy');
+    return { ok: true };
+  }
+  if (act === 'peace') {
+    if (rel !== 'enemy') return { ok: false, err: 'not at war' };
+    setRelation(state, state.cur, to, 'neutral');
+    return { ok: true };
+  }
+  // friendship
+  if (rel !== 'neutral') return { ok: false, err: 'relation is not neutral' };
+  setRelation(state, state.cur, to, 'friend');
+  return { ok: true };
+}
+
+/**
+ * Tree reward (+3, original TREE_CUT_REWARD). The original pays it only for
+ * a peaceful unit entry (own province): the hook `onUnitMoveToHex` runs
+ * before the tree is removed and the money goes to the province that owns
+ * the hex. Captures are different: `setHexFraction` cleans the hex out with
+ * no reward hook at all, so cutting a tree by attacking — even in an enemy
+ * province — never pays.
+ */
 function payTreeReward(state: GameState, provId: number | null): void {
   if (provId === null || provId < 0) return;
   state.treasury[provId] = (state.treasury[provId] ?? 0) + 3;
@@ -95,9 +131,10 @@ function tryChop(state: GameState, from: number, to: number): ApplyResult {
 }
 
 /**
- * A unit entering an enemy or neutral hex: the tree is cut (the reward goes
- * to the province that owned the hex, if any), enemy buildings are torn down,
- * a captured capital burns its province treasury.
+ * A unit entering an enemy or neutral hex: the tree is cut with no reward
+ * (the original destroys the object while changing the hex owner and never
+ * fires the reward hook), enemy buildings are torn down, a captured capital
+ * burns its province treasury.
  */
 function tryCapture(state: GameState, from: number, to: number): ApplyResult {
   const src = state.hexes[from];
@@ -111,13 +148,10 @@ function tryCapture(state: GameState, from: number, to: number): ApplyResult {
   const zone = moveZone(state, from);
   if (zone.targets.indexOf(to) < 0) return { ok: false, err: 'target out of reach' };
 
-  // The tree reward is paid before the ownership changes (original order).
-  const rewardProv = dst.tree && dst.owner >= 0 ? dst.prov : null;
   const burnedProv = dst.owner >= 0 && dst.bld === 'castle' ? dst.prov : null;
   const moving = src.unit;
   src.unit = null;
   dst.unit = { type: moving.type, moved: true };
-  payTreeReward(state, rewardProv);
   dst.tree = 0;
   if (burnedProv !== null) {
     // Capturing a capital destroys it and burns the whole treasury of
@@ -195,9 +229,7 @@ function tryRecruit(state: GameState, at: number, unit: UnitType): ApplyResult {
   if (!canAttack(state, at, state.cur, power)) return { ok: false, err: 'defense too strong' };
   if ((state.treasury[prov] ?? 0) < cost) return { ok: false, err: 'not enough coins' };
   state.treasury[prov] -= cost;
-  const rewardProv = hex.tree && hex.owner >= 0 ? hex.prov : null;
   const burnedProv = hex.owner >= 0 && hex.bld === 'castle' ? hex.prov : null;
-  payTreeReward(state, rewardProv);
   if (burnedProv !== null) state.treasury[burnedProv] = 0;
   hex.tree = 0;
   hex.bld = null;

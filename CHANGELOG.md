@@ -4,6 +4,23 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.2.0 — 2026-12-24
+
+### Added
+
+- **Diplomacy mode** (skirmish and multiplayer): everyone starts neutral; a player's hexes can be attacked only after war is declared. Peace and alliance proposals go through the diplomacy panel, bots weigh their strength before accepting, and relation changes start a short cooldown. Wars, peace and alliances are undoable and sync through multiplayer.
+- **Color choice**: a ten-color palette (the original supports ten playable colors) with a picker in the skirmish and multiplayer settings; colors never repeat — bots and empty seats take the remaining ones.
+- Reconnecting players get their own seat and side back: a persistent identity token restores the seat even mid-game, while a bot plays it in the meantime.
+
+### Changed
+
+- Multiplayer settings follow the original skirmish semantics: "Players (humans)" and "Bots" are independent, the only limit is 8 sides on the map, and the total side count is displayed.
+- Skirmish supports up to 8 sides (1–7 bots).
+
+### Fixed
+
+- Tree money follows the original exactly: +3 is paid only when a unit peacefully enters a tree hex of its own province; trees destroyed while capturing — enemy or neutral — pay nothing to anyone.
+
 ## 1.1.0 — 2026-12-24
 
 ### Fixed

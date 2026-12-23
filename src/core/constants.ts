@@ -70,7 +70,10 @@ export const COST_TO_UNIT: Record<number, UnitType> = {
   40: 'knight',
 };
 
-/** Player palette, mirrors the classic Antiyoy colors. */
+/**
+ * Player palette, mirrors the classic Antiyoy colors (the original supports
+ * ten playable colors; neutral gray is separate).
+ */
 export const PLAYER_COLORS: Array<{ base: string; dark: string; light: string }> = [
   { base: '#c62828', dark: '#8e1d1c', light: '#ef5350' }, // red
   { base: '#1565c0', dark: '#0e3f78', light: '#42a5f5' }, // blue
@@ -78,6 +81,10 @@ export const PLAYER_COLORS: Array<{ base: string; dark: string; light: string }>
   { base: '#f9a825', dark: '#a06f00', light: '#ffd54f' }, // yellow
   { base: '#00838f', dark: '#004c53', light: '#26c6da' }, // cyan
   { base: '#6a1b9a', dark: '#3d1057', light: '#ab47bc' }, // purple
+  { base: '#e65100', dark: '#933500', light: '#ff9e40' }, // orange
+  { base: '#ad1457', dark: '#6c0c37', light: '#ec5f99' }, // pink
+  { base: '#5d4037', dark: '#3a2621', light: '#8d6e63' }, // brown
+  { base: '#827717', dark: '#4f4a09', light: '#bdb44d' }, // olive
 ];
 
 export const NEUTRAL_COLOR = { base: '#9e9e9e', dark: '#616161', light: '#bdbdbd' };
@@ -90,4 +97,11 @@ export type Difficulty = (typeof DIFFICULTIES)[number];
 export const MAP_SIZES = { small: [24, 18], medium: [34, 26], large: [44, 32] } as const;
 export type MapSize = keyof typeof MAP_SIZES;
 
-export const MAX_PLAYERS = 6;
+/** Maximum sides on the map (humans + bots combined). */
+export const MAX_SIDES = 8;
+
+/** Turns before the same pair may change their diplomatic relation again. */
+export const DIP_COOLDOWN = 4;
+
+/** Diplomatic relation between two players. */
+export type Relation = 'neutral' | 'friend' | 'enemy';

@@ -410,3 +410,63 @@ body {
     font-size: 13px;
   }
 }
+
+/* ---- color picking ---- */
+.menu-colors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.menu-swatch {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  cursor: pointer;
+  padding: 0;
+}
+
+.menu-swatch.active {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.35);
+}
+
+.menu-seat-color {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  margin-right: 8px;
+  background: #555;
+}
+
+/* ---- diplomacy panel ---- */
+.hud-dip {
+  top: 52px;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.hud-dip-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 6px 0;
+  flex-wrap: wrap;
+}
+
+.hud-dip-chip {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.hud-dip-name {
+  color: var(--text, #eee);
+  font-size: 13px;
+  flex: 1 1 auto;
+  min-width: 90px;
+}

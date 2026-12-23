@@ -1,4 +1,4 @@
-import { START_MONEY, MAP_SIZES, type MapSize, type Difficulty } from './constants';
+import { START_MONEY, MAP_SIZES, PLAYER_COLORS, type MapSize, type Difficulty } from './constants';
 import { Rng } from './rng';
 import { rebuildProvinces } from './provinces';
 import { provinceIncome } from './rules';
@@ -9,6 +9,10 @@ export interface SkirmishSettings {
   size: MapSize;
   difficulty: Difficulty;
   fog: boolean;
+  /** Diplomacy mode: everyone starts neutral, attacks need a declared war. */
+  dip?: boolean;
+  /** Preferred color index of the local (first) player; bots take the rest. */
+  myColor?: number;
   seed?: number;
 }
 
@@ -185,11 +189,15 @@ export function generateSkirmish(settings: SkirmishSettings): GameState {
     hex.prov = p;
   }
 
+  // --- colors: the local player keeps their pick; bots take distinct others ---
+  const pool = rng.shuffled(PLAYER_COLORS.map((_, i) => i).filter((i) => i !== settings.myColor));
+  const colorOf = (p: number): number => (p === 0 ? settings.myColor ?? 0 : pool[(p - 1) % pool.length]);
+
   const players: Player[] = [];
   for (let p = 0; p < settings.players; p++) {
     players.push({
       name: '',
-      color: p,
+      color: colorOf(p),
       kind: p === 0 ? 'local' : ('ai' as PlayerKind),
       dead: false,
     });
@@ -197,6 +205,15 @@ export function generateSkirmish(settings: SkirmishSettings): GameState {
 
   const treasury: Record<number, number> = {};
   for (let p = 0; p < settings.players; p++) treasury[p] = START_MONEY;
+
+  const dip: Record<string, { rel: 'neutral' | 'friend' | 'enemy'; cd: number }> = {};
+  if (settings.dip) {
+    for (let a = 0; a < settings.players; a++) {
+      for (let b = a + 1; b < settings.players; b++) {
+        dip[`${a}-${b}`] = { rel: 'neutral', cd: 0 };
+      }
+    }
+  }
 
   const state: GameState = {
     w,
@@ -209,6 +226,8 @@ export function generateSkirmish(settings: SkirmishSettings): GameState {
     turn: 0,
     rng: rng.state(),
     fog: settings.fog,
+    dipOn: settings.dip === true,
+    dip,
     winner: null,
     undo: [],
   };
