@@ -34,23 +34,23 @@ export class TrysteroTransport implements Transport {
     try {
       const room = joinRoom({ appId: APP_ID }, roomId);
       this.room = room;
-      const [sendMsg, getMsg] = room.makeAction('msg');
-      this.sendMsg = sendMsg;
-      getMsg((data: unknown, peerId: string) => {
+      const msgAction = room.makeAction<string>('msg');
+      this.sendMsg = msgAction.send;
+      msgAction.onMessage((data, ctx) => {
         try {
           const msg = (typeof data === 'string' ? JSON.parse(data) : data) as NetMsg;
-          this.msgHandler?.(msg, peerId);
+          this.msgHandler?.(msg, ctx.peerId);
         } catch {
           /* ignore malformed */
         }
       });
-      room.onPeerJoin((peerId: string) => {
-        this.peers.set(peerId, room.getPeers()[peerId]);
-        this.joinHandler?.(peerId);
+      room.onPeerJoin((ctx) => {
+        this.peers.set(ctx.peerId, room.getPeers()[ctx.peerId]);
+        this.joinHandler?.(ctx.peerId);
       });
-      room.onPeerLeave((peerId: string) => {
-        this.peers.delete(peerId);
-        this.leaveHandler?.(peerId);
+      room.onPeerLeave((ctx) => {
+        this.peers.delete(ctx.peerId);
+        this.leaveHandler?.(ctx.peerId);
       });
       for (const pid of Object.keys(room.getPeers())) this.peers.set(pid, room.getPeers()[pid]);
     } catch (e) {
@@ -60,7 +60,7 @@ export class TrysteroTransport implements Transport {
 
   send(msg: NetMsg, to?: string): void {
     const payload = JSON.stringify(msg);
-    if (to !== undefined) void this.sendMsg?.(payload, to);
+    if (to !== undefined) void this.sendMsg?.(payload, { target: to });
     else void this.sendMsg?.(payload);
   }
 

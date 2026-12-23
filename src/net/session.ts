@@ -407,26 +407,25 @@ export class LobbyRoom {
     this.onUpdate = onUpdate ?? null;
     const room = joinRoom({ appId: 'antiyeah-mp-v1' }, 'lobby');
     this.room = room;
-    const [send, get] = room.makeAction('adv');
-    this.sendAd = send;
-    get((data: unknown, peerId: string) => {
+    const adAction = room.makeAction<string>('adv');
+    this.sendAd = adAction.send;
+    adAction.onMessage((data, ctx) => {
       try {
         const ad = (typeof data === 'string' ? JSON.parse(data) : data) as GameAd;
         if (ad && typeof ad.id === 'string') {
-          this.ads.set(peerId, ad);
+          this.ads.set(ctx.peerId, ad);
           this.onUpdate?.();
         }
       } catch {
         /* ignore */
       }
     });
-    room.onPeerJoin((peerId: string) => {
-      void peerId;
+    room.onPeerJoin(() => {
       if (this.myAd) void this.sendAd?.(JSON.stringify(this.myAd));
       this.onUpdate?.();
     });
-    room.onPeerLeave((peerId: string) => {
-      this.ads.delete(peerId);
+    room.onPeerLeave((ctx) => {
+      this.ads.delete(ctx.peerId);
       this.onUpdate?.();
     });
   }
