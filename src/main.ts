@@ -122,7 +122,7 @@ class App implements SessionListener, MenuCallbacks {
       this.cam.fit(st.w, st.h, 30);
     }
     this.refreshHighlights();
-    this.hud.update(st, this.session?.myPlayer ?? null);
+    this.hud.update(st, this.session?.myPlayer ?? null, this.hotseat());
     this.hud.refreshPanel(st);
     if (st.winner !== null) this.onGameOver();
   }
@@ -179,10 +179,23 @@ class App implements SessionListener, MenuCallbacks {
 
   /* ----------------------------- menu ------------------------------ */
 
-  startSkirmish(bots: number, size: MapSize, difficulty: Difficulty, fog: boolean, color: number, dip: boolean): void {
+  /** Hot seat flag: several humans share this device in turn. */
+  private hotseat(): boolean {
+    return this.session instanceof LocalSession && (this.session.settings.humans ?? 1) > 1;
+  }
+
+  startSkirmish(humans: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean, color: number, dip: boolean): void {
     this.teardownSession();
-    // One local human seat plus the configured bot opponents.
-    const session = new LocalSession({ players: Math.max(1, bots) + 1, size, difficulty, fog, dip, myColor: color });
+    // `humans` local seats take turns on this device; the rest are bots.
+    const session = new LocalSession({
+      players: Math.max(1, humans) + Math.max(0, bots),
+      humans: Math.max(1, humans),
+      size,
+      difficulty,
+      fog,
+      dip,
+      myColor: color,
+    });
     session.listener = this;
     this.session = session;
     this.enterGame();
@@ -310,7 +323,7 @@ class App implements SessionListener, MenuCallbacks {
   rematch(): void {
     if (this.session instanceof LocalSession) {
       const s = this.session.settings;
-      this.startSkirmish(s.players - 1, s.size, s.difficulty, s.fog, s.myColor ?? 0, s.dip === true);
+      this.startSkirmish(s.humans ?? 1, Math.max(0, s.players - (s.humans ?? 1)), s.size, s.difficulty, s.fog, s.myColor ?? 0, s.dip === true);
     } else if (this.session instanceof NetSession && this.session.mode === 'host') {
       this.netSession?.startGame();
       this.onStateChange();
@@ -724,7 +737,7 @@ class App implements SessionListener, MenuCallbacks {
       return;
     }
     this.refreshHighlights();
-    this.hud.update(st, this.session?.myPlayer ?? null);
+    this.hud.update(st, this.session?.myPlayer ?? null, this.hotseat());
     this.hud.refreshPanel(st);
   }
 }

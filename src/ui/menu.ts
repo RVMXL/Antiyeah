@@ -3,7 +3,7 @@ import { getLang, setLang, t, tArr, type Lang } from './i18n';
 import type { GameAd, LobbyRoom } from '../net/session';
 
 export interface MenuCallbacks {
-  startSkirmish(bots: number, size: MapSize, difficulty: Difficulty, fog: boolean, color: number, dip: boolean): void;
+  startSkirmish(humans: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean, color: number, dip: boolean): void;
   hostPublic(
     name: string,
     players: number,
@@ -110,16 +110,16 @@ export class Menu {
   }
 
   private settingsForm(
-    initial: { players: number; bots?: number; size: MapSize; difficulty: Difficulty; fog: boolean; color?: number; dip?: boolean },
+    initial: { players: number; bots?: number; humans?: number; size: MapSize; difficulty: Difficulty; fog: boolean; color?: number; dip?: boolean },
     mode: 'mp' | 'skirmish',
   ): {
     box: HTMLElement;
-    get: () => { players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean; color: number; dip: boolean };
+    get: () => { players: number; bots: number; humans: number; size: MapSize; difficulty: Difficulty; fog: boolean; color: number; dip: boolean };
   } {
     const box = document.createElement('div');
     box.className = 'menu-form';
     const get = {
-      players: initial.players,
+      players: initial.humans ?? 1,
       bots: Math.max(mode === 'skirmish' ? 1 : 0, Math.min(initial.bots ?? 1, MAX_SIDES - 1)),
       size: initial.size,
       difficulty: initial.difficulty,
@@ -130,53 +130,41 @@ export class Menu {
     const totalInfo = document.createElement('div');
     totalInfo.className = 'menu-info';
     const syncTotal = (): void => {
-      const sides = mode === 'skirmish' ? get.bots + 1 : get.players + get.bots;
+      const sides = get.players + get.bots;
       totalInfo.textContent = `${t('sides')}: ${sides}`;
     };
-    let playersSel: HTMLSelectElement;
-    let botsSel: HTMLSelectElement;
-    if (mode === 'mp') {
-      // Original semantics: humans and bots are independent knobs; the only
-      // limit is the maximum number of sides on the map.
-      playersSel = this.select(
-        Array.from({ length: MAX_SIDES }, (_, i) => ({ v: String(i + 1), label: String(i + 1) })),
-        String(get.players),
-        (v) => {
-          get.players = Number(v);
-          if (get.players + get.bots > MAX_SIDES) {
-            get.bots = Math.max(0, MAX_SIDES - get.players);
-            botsSel.value = String(get.bots);
-          }
-          syncTotal();
-        },
-      );
-      botsSel = this.select(
-        Array.from({ length: MAX_SIDES }, (_, i) => ({ v: String(i), label: String(i) })),
-        String(get.bots),
-        (v) => {
-          get.bots = Number(v);
-          if (get.players + get.bots > MAX_SIDES) {
-            get.players = Math.max(1, MAX_SIDES - get.bots);
-            playersSel.value = String(get.players);
-          }
-          syncTotal();
-        },
-      );
-      syncTotal();
-      box.append(this.row(t('playersHuman'), playersSel), this.row(t('bots'), botsSel), totalInfo);
-    } else {
-      // Skirmish: one local human, so only the bot count is configurable.
-      botsSel = this.select(
-        Array.from({ length: MAX_SIDES - 1 }, (_, i) => ({ v: String(i + 1), label: String(i + 1) })),
-        String(get.bots),
-        (v) => {
-          get.bots = Number(v);
-          syncTotal();
-        },
-      );
-      syncTotal();
-      box.append(this.row(t('bots'), botsSel), totalInfo);
-    }
+    // Humans and bots are independent knobs in both modes; the only limit is
+    // the maximum number of sides on the map (original skirmish semantics).
+    const playersSel = this.select(
+      Array.from({ length: MAX_SIDES }, (_, i) => ({ v: String(i + 1), label: String(i + 1) })),
+      String(get.players),
+      (v) => {
+        get.players = Number(v);
+        if (get.players + get.bots > MAX_SIDES) {
+          get.bots = Math.max(0, MAX_SIDES - get.players);
+          botsSel.value = String(get.bots);
+        }
+        syncTotal();
+      },
+    );
+    const botsSel = this.select(
+      Array.from({ length: MAX_SIDES }, (_, i) => ({ v: String(i), label: String(i) })),
+      String(get.bots),
+      (v) => {
+        get.bots = Number(v);
+        if (get.players + get.bots > MAX_SIDES) {
+          get.players = Math.max(1, MAX_SIDES - get.bots);
+          playersSel.value = String(get.players);
+        }
+        syncTotal();
+      },
+    );
+    syncTotal();
+    box.append(
+      this.row(mode === 'mp' ? t('playersHuman') : t('playersLocal'), playersSel),
+      this.row(t('bots'), botsSel),
+      totalInfo,
+    );
     const sizeSel = this.select(
       (Object.keys(MAP_SIZES) as MapSize[]).map((k) => ({ v: k, label: t(k) })),
       initial.size,
@@ -212,7 +200,7 @@ export class Menu {
     box.append(this.row(t('yourColor'), this.colorPicker(get)));
     return {
       box,
-      get: () => ({ ...get, players: mode === 'skirmish' ? get.bots + 1 : get.players }),
+      get: () => ({ ...get, humans: get.players, players: get.players + get.bots }),
     };
   }
 
@@ -342,7 +330,7 @@ export class Menu {
     card.append(stack);
     const ver = document.createElement('div');
     ver.className = 'menu-footer';
-    ver.textContent = 'v1.2.0 — Apache-2.0 © 2026 RVMXL';
+    ver.textContent = 'v1.3.0 — Apache-2.0 © 2026 RVMXL';
     card.append(ver);
   }
 
@@ -358,8 +346,8 @@ export class Menu {
         t('start'),
         () => {
           const s = get();
-          saveSettings(s);
-          this.cb.startSkirmish(s.bots, s.size, s.difficulty, s.fog, s.color, s.dip);
+          saveSettings({ ...s, humans: Math.max(1, s.players - s.bots) });
+          this.cb.startSkirmish(Math.max(1, s.players - s.bots), s.bots, s.size, s.difficulty, s.fog, s.color, s.dip);
         },
         'menu-btn primary',
       ),
@@ -415,7 +403,7 @@ export class Menu {
         t('mpCreate'),
         () => {
           const s = get();
-          saveSettings(s);
+          saveSettings({ ...s, humans: Math.max(1, s.players - s.bots) });
           if (this.hostMode === 'private') {
             this.cb.hostPrivate(codeInput.value.trim().toUpperCase() || randomCode(), s.players, s.bots, s.size, s.difficulty, s.fog, s.color, s.dip);
           } else {
@@ -633,6 +621,7 @@ function fallbackCopy(text: string): void {
 export function loadSettings(): {
   players: number;
   bots: number;
+  humans: number;
   size: MapSize;
   difficulty: Difficulty;
   fog: boolean;
@@ -642,10 +631,11 @@ export function loadSettings(): {
   try {
     const raw = localStorage.getItem('antiyeah.settings');
     if (raw) {
-      const s = JSON.parse(raw) as { players: number; bots?: number; size: MapSize; difficulty: Difficulty; fog: boolean; color?: number; dip?: boolean };
+      const s = JSON.parse(raw) as { players: number; bots?: number; humans?: number; size: MapSize; difficulty: Difficulty; fog: boolean; color?: number; dip?: boolean };
       return {
         players: s.players,
         bots: s.bots ?? s.players - 1,
+        humans: s.humans ?? 1,
         size: s.size,
         difficulty: s.difficulty,
         fog: s.fog,
@@ -656,10 +646,10 @@ export function loadSettings(): {
   } catch {
     /* ignore */
   }
-  return { players: 2, bots: 1, size: 'medium', difficulty: 'normal', fog: false, color: 0, dip: false };
+  return { players: 2, bots: 1, humans: 1, size: 'medium', difficulty: 'normal', fog: false, color: 0, dip: false };
 }
 
-export function saveSettings(s: { players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean; color: number; dip: boolean }): void {
+export function saveSettings(s: { players: number; bots: number; humans: number; size: MapSize; difficulty: Difficulty; fog: boolean; color: number; dip: boolean }): void {
   localStorage.setItem('antiyeah.settings', JSON.stringify(s));
 }
 

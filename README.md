@@ -15,9 +15,9 @@
 - **Province lifecycle like the original**: merging sums the treasuries and removes the redundant capital, cutting a province hands the whole treasury to the largest surviving part and spawns a new capital in the cut-off part, capturing a capital burns its treasury.
 - **Trees with their own lifecycle**: palms settle near the water (30%/turn next to a palm), pines cluster inland (20%/turn, two trees nearby), they block income; cutting one peacefully (a unit entering a tree hex of its own province) pays +3 coins, while trees destroyed by a capture never pay — exactly like the original.
 - **Build & recruit from the province panel**: pick an option and click a highlighted hex; a unit can also be dropped directly onto a capturable enemy/neutral border hex (the original "build by attack").
-- **Skirmish vs AI**: up to 8 sides (you + 1–7 bots), three map sizes, three difficulty levels, fog of war and a diplomacy toggle. Your color is picked from a ten-color palette; bots always take distinct ones.
+- **Skirmish — one screen or vs AI**: up to 8 sides, any mix of local players and bots ("Players (one screen)" + "Bots"): several humans can share a device and take turns, bots play the rest. Three map sizes, three difficulty levels, fog of war and a diplomacy toggle. Your color is picked from a ten-color palette; every side stays distinct.
 - **Multiplayer with independent humans/bots**: the host sets "Players (humans)" and "Bots" separately — the only limit is 8 sides in total, so two friends can easily gang up against a crowd of bots. Every seat picks a distinct color, empty human seats are played by the AI, and a disconnected player who rejoins gets their own seat and side back (a bot fills in while they are away).
-- **Serverless multiplayer** over WebRTC (Trystero): public lobbies with decentralized signaling, private rooms by code or link (`?room=CODE`) and a LAN / Radmin VPN mode that exchanges SDP offers by copy/paste — no internet required at all.
+- **Serverless multiplayer** over WebRTC with MQTT signaling (Trystero): plain WSS connections to public MQTT brokers — no registration, no database, no BitTorrent tracker traffic. Public lobbies, private rooms by code or link (`?room=CODE`), and a LAN / Radmin VPN mode that exchanges SDP offers by copy/paste — no internet required at all.
 - **Diplomacy mode** (optional, skirmish and multiplayer): everyone starts neutral, wars must be declared before attacking a player's hexes, peace and alliances are proposals that bots accept based on their strength, and a cooldown keeps relations from flipping every turn — mirroring the original diplomacy.
 - **Undo** of any action inside the current turn, zoom and pan with mouse and touch, full **RU/EN localization**.
 
@@ -29,7 +29,9 @@
 4. **Merging** — click one unit, then a neighbour of the same province: if the sum of the prices is ≤ 40 they merge into a single stronger unit (10 → Peasant, 20 → Spearman, 30 → Baron, 40 → Knight). The merged unit keeps its move only if neither unit has acted yet.
 5. **Buildings** — click any hex of your province to open the panel, pick an option, then click a highlighted hex: farms must touch the capital or another farm, towers stand anywhere on your land, strong towers can be built fresh or upgrade an existing tower. Units are recruited the same way — and can be dropped straight onto capturable enemy or neutral border hexes.
 
-6. **Diplomacy** (when enabled in the settings) — everyone starts neutral. Click a foreign hex (or open the diplomacy panel) to declare war — only then can you attack that player. Propose peace or an alliance from the same panel: bots weigh their strength before answering, and a recent change starts a short cooldown.
+6. **Hot seat** — set "Players (one screen)" to 2+ and humans take turns on the same device; the top bar shows whose turn it is and fog of war is applied per seat.
+
+7. **Diplomacy** (when enabled in the settings) — everyone starts neutral. Click a foreign hex (or open the diplomacy panel) to declare war — only then can you attack that player. Propose peace or an alliance from the same panel: bots weigh their strength before answering, and a recent change starts a short cooldown.
 
 Hotkeys: `U` — undo, `Enter` — end turn, `Esc` — deselect. Mouse: left click — select/act, drag — pan, wheel — zoom. Touch: tap — select, one-finger drag — pan, pinch — zoom.
 

@@ -6,6 +6,8 @@ import type { GameState, Hex, Player, PlayerKind, Terrain } from './types';
 
 export interface SkirmishSettings {
   players: number;
+  /** Human seats played on one device in turn (hot seat); the rest are AI. */
+  humans?: number;
   size: MapSize;
   difficulty: Difficulty;
   fog: boolean;
@@ -194,11 +196,12 @@ export function generateSkirmish(settings: SkirmishSettings): GameState {
   const colorOf = (p: number): number => (p === 0 ? settings.myColor ?? 0 : pool[(p - 1) % pool.length]);
 
   const players: Player[] = [];
+  const humans = Math.max(1, Math.min(settings.humans ?? 1, settings.players));
   for (let p = 0; p < settings.players; p++) {
     players.push({
       name: '',
       color: colorOf(p),
-      kind: p === 0 ? 'local' : ('ai' as PlayerKind),
+      kind: p < humans ? 'local' : ('ai' as PlayerKind),
       dead: false,
     });
   }

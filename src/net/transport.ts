@@ -1,3 +1,4 @@
+import { joinRoom } from '@trystero-p2p/mqtt';
 import type { NetMsg } from './protocol';
 
 export interface Transport {
@@ -12,7 +13,9 @@ export interface Transport {
 }
 
 /* ------------------------------------------------------------------ */
-/* Trystero (decentralized WebRTC signaling over Nostr relays)         */
+/* Trystero signaling over MQTT: plain WebSocket (WSS) connections to  */
+/* public MQTT brokers — no registration, no database and crucially no */
+/* BitTorrent tracker traffic that trips VPN anti-torrent filters.     */
 /* ------------------------------------------------------------------ */
 
 const APP_ID = 'antiyeah-mp-v1';
@@ -85,8 +88,6 @@ export class TrysteroTransport implements Transport {
     this.room = null;
   }
 }
-
-import { joinRoom } from 'trystero';
 
 /* ------------------------------------------------------------------ */
 /* Manual-SDP LAN transport (Radmin VPN / LAN, no signaling at all)    */

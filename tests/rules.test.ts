@@ -564,3 +564,17 @@ describe('diplomacy AI', () => {
     expect(applyCommand(state, { t: 'dip', act: 'war', to: 0 }).ok).toBe(true);
   });
 });
+
+describe('hot seat', () => {
+  it('creates N local human seats played in turn, the rest are bots', () => {
+    const state = generateSkirmish({ players: 6, humans: 3, size: 'small', difficulty: 'normal', fog: false, seed: 11 });
+    expect(state.players.map((p) => p.kind)).toEqual(['local', 'local', 'local', 'ai', 'ai', 'ai']);
+    const seen = new Set<number>();
+    for (const p of state.players) {
+      expect(seen.has(p.color)).toBe(false);
+      seen.add(p.color);
+    }
+    // colors stay distinct for the humans too
+    expect(new Set(state.players.slice(0, 3).map((p) => p.color)).size).toBe(3);
+  });
+});

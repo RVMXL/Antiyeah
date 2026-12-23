@@ -4,6 +4,17 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.3.0 — 2026-12-24
+
+### Added
+
+- **Hot seat**: skirmish now takes "Players (one screen)" and "Bots" separately (total sides ≤ 8) — several humans play on one device in turn; bots fill the remaining sides. The top bar always shows whose turn it is, fog of war and diplomacy apply per seat.
+
+### Changed
+
+- WebRTC signaling now runs over the official MQTT strategy (`@trystero-p2p/mqtt`, plain WSS to public brokers — `trystero/mqtt` in the classic package layout): no BitTorrent tracker traffic, so VPN anti-torrent filters stay quiet. The BitTorrent default import is gone from the codebase and the bundle.
+- The manual SDP copy/paste mode (LAN / Radmin VPN, no internet) is unchanged and remains available.
+
 ## 1.2.0 — 2026-12-24
 
 ### Added

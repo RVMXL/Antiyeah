@@ -5,7 +5,7 @@ import { DIP_COOLDOWN, PLAYER_COLORS } from '../core/constants';
 import { relationBetween, setRelation } from '../core/rules';
 import { serializeState, deserializeState, type LobbySettings, type NetMsg, type GameAd } from './protocol';
 import { LanTransport, TrysteroTransport, type Transport } from './transport';
-import { joinRoom } from 'trystero';
+import { joinRoom } from '@trystero-p2p/mqtt';
 import type { Command, GameState, PlayerKind } from '../core/types';
 
 export interface SessionListener {
@@ -32,6 +32,11 @@ export abstract class BaseSession {
   isMyTurn(): boolean {
     if (!this.state) return false;
     if (this.state.winner !== null) return false;
+    if (this.mode === 'local') {
+      // Hot seat: several humans share one device; whoever's seat it is
+      // may act now.
+      return this.state.players[this.state.cur]?.kind === 'local';
+    }
     if (this.myPlayer === null) return false;
     return this.state.cur === this.myPlayer;
   }
@@ -163,10 +168,9 @@ export class LocalSession extends BaseSession {
     super();
     this.settings = settings;
     const state = generateSkirmish(settings);
-    const names = defaultNames(settings.players);
+    const humans = Math.max(1, Math.min(settings.humans ?? 1, settings.players));
     for (let i = 0; i < state.players.length; i++) {
-      state.players[i].name = i === 0 ? names[0] : names[i];
-      state.players[i].kind = i === 0 ? 'local' : 'ai';
+      state.players[i].name = i < humans ? `Player ${i + 1}` : `Bot ${i + 1}`;
     }
     this.state = state;
     this.myPlayer = 0;
@@ -189,6 +193,11 @@ export class LocalSession extends BaseSession {
     }
     const ok = this.applyLocal(cmd);
     if (ok && cmd.t === 'end') this.stopAi();
+    // Hot seat: follow the current seat so fog/highlights match whose turn
+    // it is now.
+    if (this.state && this.state.players[this.state.cur]?.kind === 'local') {
+      this.myPlayer = this.state.cur;
+    }
     this.listener?.onStateChange();
     if (this.state?.winner !== null && this.state?.winner !== undefined && cmd.t !== 'undo') {
       this.listener?.onGameOver();

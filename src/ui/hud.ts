@@ -115,7 +115,7 @@ export class Hud {
     this.armed = p;
   }
 
-  update(state: GameState, myPlayer: number | null): void {
+  update(state: GameState, myPlayer: number | null, hotseat = false): void {
     const cur = state.players[state.cur];
     const color = cur ? PLAYER_COLORS[cur.color % PLAYER_COLORS.length] : null;
     this.chip.style.background = color ? color.base : '#888';
@@ -144,6 +144,10 @@ export class Hud {
     if (!state.dipOn) this.dipPanel.classList.add('hidden');
     if (state.winner !== null) {
       this.turnLabel.textContent = '';
+    } else if (hotseat) {
+      // Hot seat: it is always someone's turn on this device.
+      this.turnLabel.textContent = `${t('turnOf')}: ${cur?.name ?? ''}`;
+      this.turnLabel.classList.remove('dim');
     } else if (myPlayer !== null && myPlayer >= 0) {
       this.turnLabel.textContent = isMyTurn ? t('yourTurn') : `${t('turnOf')}: ${cur?.name ?? ''}`;
       this.turnLabel.classList.toggle('dim', !isMyTurn);
