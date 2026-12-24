@@ -6,14 +6,21 @@
 
 ## Runtime-зависимости
 
-### Trystero
-- **Назначение:** мультиплеер без сервера — подключение к комнатам, сигналинг через Nostr-релеи, каналы данных для игровых команд и объявлений лобби.
-- **Версия:** 0.21.8
-- **Автор:** [tqnym](https://github.com/tqnym) — репозиторий: [github.com/tqnym/Trystero](https://github.com/tqnym/Trystero)
+### Trystero (MQTT-стратегия)
+- **Назначение:** мультиплеер без сервера — подключение к комнатам, сигналинг через публичные MQTT-брокеры по обычному WebSocket (WSS), каналы данных для игровых команд и объявлений лобби.
+- **Версия:** `@trystero-p2p/mqtt` 0.27.0 вместе с peer-зависимостью `@trystero-p2p/core` 0.27.0.
+- **Автор:** [Dan Motzenbecker](https://github.com/dmotz) — репозиторий: [github.com/dmotz/trystero](https://github.com/dmotz/trystero)
 - **Лицензия:** MIT
-- Текст лицензии доступен в пакете (`node_modules/trystero/LICENSE`) и по адресу [github.com/tqnym/Trystero/blob/main/LICENSE](https://github.com/tqnym/Trystero/blob/main/LICENSE).
+- Текст лицензии доступен в пакетах (`node_modules/@trystero-p2p/*/LICENSE`) и по адресу [github.com/dmotz/trystero/blob/main/LICENSE](https://github.com/dmotz/trystero/blob/main/LICENSE).
 
-Trystero включает вспомогательные модули для WebRTC и связи с релеями; прочие runtime-зависимости игра напрямую не использует.
+### MQTT.js
+- **Назначение:** MQTT-клиент поверх WebSocket, на котором работает MQTT-стратегия Trystero — соединения с брокерами для сигналинга.
+- **Версия:** 5.16.1
+- **Автор:** [контрибьюторы MQTT.js](https://github.com/mqttjs/MQTT.js) — репозиторий: [github.com/mqttjs/MQTT.js](https://github.com/mqttjs/MQTT.js)
+- **Лицензия:** MIT
+- Текст лицензии доступен в пакете (`node_modules/mqtt/LICENSE`) и по адресу [github.com/mqttjs/MQTT.js/blob/master/LICENSE](https://github.com/mqttjs/MQTT.js/blob/master/LICENSE).
+
+MQTT-стратегия приносит в runtime только свой core-пакет и MQTT.js; прочие runtime-зависимости игра напрямую не использует.
 
 ## Зависимости разработки
 
@@ -21,7 +28,7 @@ Trystero включает вспомогательные модули для Web
 |---|---|---|---|---|
 | [Vite](https://github.com/vitejs/vite) | 7.3.8 | сборка и dev-сервер | Evan You и контрибьюторы Vite | MIT |
 | [TypeScript](https://github.com/microsoft/TypeScript) | 5.9.3 | статическая типизация, компилятор | Microsoft | Apache-2.0 |
-| [Vitest](https://github.com/vitest-dev/vitest) | 3.2.7 | unit-тесты движка правил | контрибьюторы Vitest | MIT |
+| [Vitest](https://github.com/vitest-dev/vitest) | 5.1.2 | unit-тесты движка правил | контрибьюторы Vitest | MIT |
 
 Эти пакеты нужны только на этапе разработки и сборки и не попадают в развёртываемый бандл (кроме кода игры, скомпилированного из исходников).
 
