@@ -4,6 +4,21 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.3.3 — 2026-12-24
+
+### Added
+
+- One "Create game" screen with a Public / By-code switch replaces the two separate host buttons; the name field and the code field appear according to the chosen mode.
+- Join by code: the public-games screen now carries a room code field with a "Join by code" button next to the public list.
+- Player nickname: type it once in the multiplayer menu and it travels with every join (lobby seats and in-game labels) and is saved between sessions.
+- The menu footer shows the real version from package.json (it was frozen at v1.3.0).
+
+### Fixed
+
+- Joining a game could silently fail forever: the app replaced the session's transport listeners, so the joiner's hello was sent once before the peer channel opened and dropped — no seat was ever assigned and the lobby kept waiting. Transports now keep every registration (session + app) and fire all of them; verified end to end that the joiner lands in the seat list.
+- Public games between different networks: added a TURN relay configuration. STUN alone cannot pierce carrier-grade NAT (a phone on LTE vs a PC at home) — signaling reached the broker but the peer connection never opened, so nothing appeared in the list. Combined with the periodic re-announcement from 1.3.2, discovery and connection now have both halves.
+- The identity used for rejoining is a per-browser token, not a GitHub account — phone and PC were never merged into one seat.
+
 ## 1.3.2 — 2026-12-24
 
 ### Fixed

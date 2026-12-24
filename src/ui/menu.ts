@@ -1,6 +1,7 @@
 import { DIFFICULTIES, MAP_SIZES, MAX_SIDES, PLAYER_COLORS, type Difficulty, type MapSize } from '../core/constants';
 import { getLang, setLang, t, tArr, type Lang } from './i18n';
 import type { GameAd, LobbyRoom } from '../net/session';
+import packageInfo from '../../package.json';
 
 export interface MenuCallbacks {
   startSkirmish(humans: number, bots: number, size: MapSize, difficulty: Difficulty, fog: boolean, color: number, dip: boolean): void;
@@ -333,7 +334,7 @@ export class Menu {
     card.append(stack);
     const ver = document.createElement('div');
     ver.className = 'menu-footer';
-    ver.textContent = 'v1.3.0 — Apache-2.0 © 2026 RVMXL';
+    ver.textContent = `v${packageInfo.version} — Apache-2.0 © 2026 RVMXL`;
     card.append(ver);
   }
 
@@ -364,9 +365,8 @@ export class Menu {
     const stack = document.createElement('div');
     stack.className = 'menu-stack';
     stack.append(
-      this.btn(t('mpHostPublic'), () => this.openHost('public')),
+      this.btn(t('mpCreateGame'), () => this.openHost('public'), 'menu-btn primary'),
       this.btn(t('mpJoinPublic'), () => this.open('mp-join')),
-      this.btn(t('mpPrivate'), () => this.openHost('private')),
       this.btn(t('mpLan'), () => this.openLanChoice(card)),
       this.backBtn(),
     );
@@ -390,13 +390,24 @@ export class Menu {
   }
 
   private renderMpHost(card: HTMLElement): void {
-    card.append(this.title(this.hostMode === 'private' ? t('mpPrivate') : t('mpHostPublic')));
+    card.append(this.title(t('mpCreateGame')));
     const saved = loadSettings();
+    // One creation screen: switch between a public listing and a private code room.
+    const modeRow = document.createElement('div');
+    modeRow.className = 'menu-row';
+    const pubBtn = this.btn(t('mpModePublic'), () => this.openHost('public'), 'menu-btn small');
+    const privBtn = this.btn(t('mpModePrivate'), () => this.openHost('private'), 'menu-btn small');
+    pubBtn.classList.toggle('primary', this.hostMode === 'public');
+    privBtn.classList.toggle('primary', this.hostMode === 'private');
+    modeRow.append(pubBtn, privBtn);
+    const nickInput = this.input(t('nickPlaceholder'), saved.nick ?? '');
     const nameInput = this.input(t('mpName'), 'Antiyeah');
     const codeInput = this.input(t('mpCode'), this.prefillCode ?? randomCode());
     const { box, get } = this.settingsForm(saved, 'mp');
-    card.append(this.row(t('mpName'), nameInput), box);
-    if (this.hostMode === 'private') {
+    card.append(modeRow, this.row(t('nick'), nickInput), box);
+    if (this.hostMode === 'public') {
+      card.append(this.row(t('mpName'), nameInput));
+    } else {
       card.append(this.row(t('mpCode'), codeInput));
     }
     const stack = document.createElement('div');
@@ -406,7 +417,7 @@ export class Menu {
         t('mpCreate'),
         () => {
           const s = get();
-          saveSettings({ ...s, humans: Math.max(1, s.players - s.bots) });
+          saveSettings({ ...s, nick: nickInput.value.trim().slice(0, 20), humans: Math.max(1, s.players - s.bots) });
           if (this.hostMode === 'private') {
             this.cb.hostPrivate(codeInput.value.trim().toUpperCase() || randomCode(), s.players, s.bots, s.size, s.difficulty, s.fog, s.color, s.dip);
           } else {
@@ -422,6 +433,22 @@ export class Menu {
 
   private renderMpJoin(card: HTMLElement): void {
     card.append(this.title(t('mpJoinPublic')));
+    const saved = loadSettings();
+    // Own nickname first, then a private room by code, then the public list.
+    const nickInput = this.input(t('nickPlaceholder'), saved.nick ?? '');
+    const codeInput = this.input(t('mpCode'), this.prefillCode ?? '');
+    const joinBtn = this.btn(t('mpJoinCode'), () => {
+      const code = codeInput.value.trim().toUpperCase();
+      if (!code) return;
+      saveSettings({ ...loadSettings(), nick: nickInput.value.trim().slice(0, 20) });
+      this.cb.joinPrivate(code);
+    }, 'menu-btn primary');
+    const syncJoin = (): void => {
+      joinBtn.classList.toggle('disabled', codeInput.value.trim().length === 0);
+    };
+    codeInput.addEventListener('input', syncJoin);
+    syncJoin();
+    card.append(this.row(t('nick'), nickInput), this.row(t('mpCode'), codeInput), joinBtn);
     const list = document.createElement('div');
     list.className = 'menu-ads';
     const refresh = this.btn(t('mpRefresh'), () => this.cb.refreshLobby());
@@ -436,7 +463,10 @@ export class Menu {
         list.append(empty);
       }
       for (const ad of ads) {
-        const b = this.btn(`${ad.name} — ${ad.taken}/${ad.players}`, () => this.cb.joinPublic(ad));
+        const b = this.btn(`${ad.name} — ${ad.taken}/${ad.players}`, () => {
+          saveSettings({ ...loadSettings(), nick: nickInput.value.trim().slice(0, 20) });
+          this.cb.joinPublic(ad);
+        });
         b.className = 'menu-btn wide';
         list.append(b);
       }
@@ -630,11 +660,12 @@ export function loadSettings(): {
   fog: boolean;
   color: number;
   dip: boolean;
+  nick: string;
 } {
   try {
     const raw = localStorage.getItem('antiyeah.settings');
     if (raw) {
-      const s = JSON.parse(raw) as { players: number; bots?: number; humans?: number; size: MapSize; difficulty: Difficulty; fog: boolean; color?: number; dip?: boolean };
+      const s = JSON.parse(raw) as { players: number; bots?: number; humans?: number; size: MapSize; difficulty: Difficulty; fog: boolean; color?: number; dip?: boolean; nick?: string };
       return {
         players: s.players,
         bots: s.bots ?? s.players - 1,
@@ -644,15 +675,16 @@ export function loadSettings(): {
         fog: s.fog,
         color: s.color ?? 0,
         dip: s.dip === true,
+        nick: typeof s.nick === 'string' ? s.nick : '',
       };
     }
   } catch {
     /* ignore */
   }
-  return { players: 2, bots: 1, humans: 1, size: 'medium', difficulty: 'normal', fog: false, color: 0, dip: false };
+  return { players: 2, bots: 1, humans: 1, size: 'medium', difficulty: 'normal', fog: false, color: 0, dip: false, nick: '' };
 }
 
-export function saveSettings(s: { players: number; bots: number; humans: number; size: MapSize; difficulty: Difficulty; fog: boolean; color: number; dip: boolean }): void {
+export function saveSettings(s: { players: number; bots: number; humans: number; size: MapSize; difficulty: Difficulty; fog: boolean; color: number; dip: boolean; nick?: string }): void {
   localStorage.setItem('antiyeah.settings', JSON.stringify(s));
 }
 

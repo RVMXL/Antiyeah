@@ -1,6 +1,6 @@
 {
   "name": "antiyeah",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "private": true,
   "type": "module",
   "description": "Turn-based hex strategy in the spirit of Antiyoy: provinces, economy, merge moves, AI and serverless WebRTC multiplayer.",

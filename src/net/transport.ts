@@ -1,4 +1,5 @@
 import { joinRoom } from '@trystero-p2p/mqtt';
+import { ListenerSet } from './listeners';
 import type { NetMsg } from './protocol';
 
 export interface Transport {
@@ -20,40 +21,53 @@ export interface Transport {
 
 const APP_ID = 'antiyeah-mp-v1';
 
+/**
+ * Public TURN relay. STUN alone cannot pierce carrier-grade NAT (a phone on
+ * LTE vs a PC at home): signaling reaches the broker but the peer connection
+ * never opens, so the game never shows up in the public list. OpenRelay is a
+ * free public relay (metered.ca demo credentials); ICE simply ignores a dead
+ * relay and uses it when direct paths fail.
+ */
+export const TURN_SERVERS = [
+  { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+  { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+];
+
 export class TrysteroTransport implements Transport {
   readonly kind = 'trystero' as const;
   // Room and action senders are kept loosely typed: trystero's public typings
   // differ between minor versions, behavior is stable.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private room: any = null;
-  private msgHandler: ((msg: NetMsg, from: string) => void) | null = null;
-  private joinHandler: ((peerId: string) => void) | null = null;
-  private leaveHandler: ((peerId: string) => void) | null = null;
+  private msgHandlers = new ListenerSet<(msg: NetMsg, from: string) => void>();
+  private joinHandlers = new ListenerSet<(peerId: string) => void>();
+  private leaveHandlers = new ListenerSet<(peerId: string) => void>();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private sendMsg: any = null;
   private peers = new Map<string, unknown>();
 
   constructor(roomId: string, onError?: (e: unknown) => void) {
     try {
-      const room = joinRoom({ appId: APP_ID }, roomId);
+      const room = joinRoom({ appId: APP_ID, turnConfig: TURN_SERVERS }, roomId);
       this.room = room;
       const msgAction = room.makeAction<string>('msg');
       this.sendMsg = msgAction.send;
       msgAction.onMessage((data, ctx) => {
         try {
           const msg = (typeof data === 'string' ? JSON.parse(data) : data) as NetMsg;
-          this.msgHandler?.(msg, ctx.peerId);
+          this.msgHandlers.fire(msg, ctx.peerId);
         } catch {
           /* ignore malformed */
         }
       });
       room.onPeerJoin((ctx) => {
         this.peers.set(ctx.peerId, room.getPeers()[ctx.peerId]);
-        this.joinHandler?.(ctx.peerId);
+        this.joinHandlers.fire(ctx.peerId);
       });
       room.onPeerLeave((ctx) => {
         this.peers.delete(ctx.peerId);
-        this.leaveHandler?.(ctx.peerId);
+        this.leaveHandlers.fire(ctx.peerId);
       });
       for (const pid of Object.keys(room.getPeers())) this.peers.set(pid, room.getPeers()[pid]);
     } catch (e) {
@@ -68,13 +82,13 @@ export class TrysteroTransport implements Transport {
   }
 
   onMessage(handler: (msg: NetMsg, from: string) => void): void {
-    this.msgHandler = handler;
+    this.msgHandlers.add(handler);
   }
   onPeerJoin(handler: (peerId: string) => void): void {
-    this.joinHandler = handler;
+    this.joinHandlers.add(handler);
   }
   onPeerLeave(handler: (peerId: string) => void): void {
-    this.leaveHandler = handler;
+    this.leaveHandlers.add(handler);
   }
   peerIds(): string[] {
     return [...this.peers.keys()];
@@ -102,8 +116,8 @@ export class LanTransport implements Transport {
   readonly kind = 'lan' as const;
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
-  private msgHandler: ((msg: NetMsg, from: string) => void) | null = null;
-  private openHandler: (() => void) | null = null;
+  private msgHandlers = new ListenerSet<(msg: NetMsg, from: string) => void>();
+  private openHandlers = new ListenerSet<() => void>();
   private buffer: Map<number, string[]> = new Map();
   connected = false;
 
@@ -119,11 +133,11 @@ export class LanTransport implements Transport {
         if (parts.filter(Boolean).length === frame.n) {
           this.buffer.delete(frame.c);
           const whole = parts.join('');
-          this.msgHandler?.(JSON.parse(whole) as NetMsg, 'lan-peer');
+          this.msgHandlers.fire(JSON.parse(whole) as NetMsg, 'lan-peer');
         }
         return;
       }
-      this.msgHandler?.(frame as NetMsg, 'lan-peer');
+      this.msgHandlers.fire(frame as NetMsg, 'lan-peer');
     } catch {
       /* ignore malformed */
     }
@@ -134,7 +148,7 @@ export class LanTransport implements Transport {
     dc.onmessage = (ev) => this.onDcMessage(ev);
     dc.onopen = () => {
       this.connected = true;
-      this.openHandler?.();
+      this.openHandlers.fire();
     };
     dc.onclose = () => {
       this.connected = false;
@@ -187,7 +201,7 @@ export class LanTransport implements Transport {
   }
 
   onOpen(handler: () => void): void {
-    this.openHandler = handler;
+    this.openHandlers.add(handler);
     if (this.connected) handler();
   }
 
@@ -206,10 +220,10 @@ export class LanTransport implements Transport {
   }
 
   onMessage(handler: (msg: NetMsg, from: string) => void): void {
-    this.msgHandler = handler;
+    this.msgHandlers.add(handler);
   }
   onPeerJoin(handler: (peerId: string) => void): void {
-    this.openHandler = () => handler('lan-peer');
+    this.openHandlers.add(() => handler('lan-peer'));
   }
   onPeerLeave(handler: (peerId: string) => void): void {
     void handler;

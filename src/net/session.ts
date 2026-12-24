@@ -4,7 +4,7 @@ import { aiAcceptsDip, aiDipActions, aiPlayTurn } from '../core/ai';
 import { DIP_COOLDOWN, PLAYER_COLORS } from '../core/constants';
 import { relationBetween, setRelation } from '../core/rules';
 import { serializeState, deserializeState, type LobbySettings, type NetMsg, type GameAd } from './protocol';
-import { LanTransport, TrysteroTransport, type Transport } from './transport';
+import { LanTransport, TrysteroTransport, TURN_SERVERS, type Transport } from './transport';
 import { joinRoom } from '@trystero-p2p/mqtt';
 import type { Command, GameState, PlayerKind } from '../core/types';
 
@@ -652,7 +652,7 @@ export class LobbyRoom {
 
   constructor(onUpdate?: () => void) {
     this.onUpdate = onUpdate ?? null;
-    const room = joinRoom({ appId: 'antiyeah-mp-v1' }, 'lobby');
+    const room = joinRoom({ appId: 'antiyeah-mp-v1', turnConfig: TURN_SERVERS }, 'lobby');
     this.room = room;
     const adAction = room.makeAction<string>('adv');
     this.sendAd = adAction.send;

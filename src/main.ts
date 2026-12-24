@@ -377,7 +377,9 @@ class App implements SessionListener, MenuCallbacks {
   }
 
   private userName(): string {
-    return getLang() === 'ru' ? 'Игрок' : 'Player';
+    // The nickname typed in the multiplayer menu travels with every hello.
+    const nick = (loadSettings().nick ?? '').trim();
+    return nick || (getLang() === 'ru' ? 'Игрок' : 'Player');
   }
 
   /* ------------------------------ LAN ------------------------------- */
