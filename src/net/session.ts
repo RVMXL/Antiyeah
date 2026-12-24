@@ -647,6 +647,7 @@ export class LobbyRoom {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private sendAd: any = null;
   private myAd: GameAd | null = null;
+  private timer: number | null = null;
   onUpdate: (() => void) | null = null;
 
   constructor(onUpdate?: () => void) {
@@ -674,6 +675,12 @@ export class LobbyRoom {
       this.ads.delete(ctx.peerId);
       this.onUpdate?.();
     });
+    // Re-announce periodically: a host that advertised before a seeker even
+    // opened the list never fires onPeerJoin for them again, and one lost
+    // advertisement must not hide the game from the list.
+    this.timer = window.setInterval(() => {
+      if (this.myAd) void this.sendAd?.(JSON.stringify(this.myAd));
+    }, 15000);
   }
 
   advertise(ad: GameAd): void {
@@ -686,6 +693,10 @@ export class LobbyRoom {
   }
 
   leave(): void {
+    if (this.timer !== null) {
+      window.clearInterval(this.timer);
+      this.timer = null;
+    }
     try {
       this.room?.leave();
     } catch {

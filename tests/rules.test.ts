@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { generateSkirmish, type SkirmishSettings } from '../src/core/mapgen';
 import { applyCommand } from '../src/core/commands';
-import { endTurn, provinceIncome, defenseAt, reachableHexes, captureTargets } from '../src/core/rules';
+import { endTurn, provinceIncome, defenseAt, reachableHexes, captureTargets, visibleSet, setRelation, relationBetween } from '../src/core/rules';
 import { rebuildProvinces } from '../src/core/provinces';
 import { aiAcceptsDip, aiDipActions, aiPlayTurn, playerPower } from '../src/core/ai';
 import { serializeState, deserializeState } from '../src/net/protocol';
@@ -576,5 +576,34 @@ describe('hot seat', () => {
     }
     // colors stay distinct for the humans too
     expect(new Set(state.players.slice(0, 3).map((p) => p.color)).size).toBe(3);
+  });
+});
+
+describe('fog of war with allies', () => {
+  it('lights up allied provinces like the original, but not enemies', () => {
+    const state = blank();
+    state.fog = true;
+    state.dipOn = true;
+    // Player 0 at the left edge, player 1 far away on the same row.
+    const mine = makeProvince(state, 0, 0, 3, 0, 1, 10);
+    const theirs = makeProvince(state, 7, 4, 3, 1, 2, 10);
+    expect(visibleSet(state, 0)?.has(theirs[0])).toBe(false);
+
+    setRelation(state, 0, 1, 'friend');
+    expect(relationBetween(state, 0, 1)).toBe('friend');
+    const vis = visibleSet(state, 0)!;
+    for (const i of theirs) expect(vis.has(i)).toBe(true); // ally land is lit
+    expect(vis.has(mine[0])).toBe(true);
+
+    // The alliance ends and the ally's land hides again.
+    setRelation(state, 0, 1, 'enemy');
+    const vis2 = visibleSet(state, 0)!;
+    for (const i of theirs) expect(vis2.has(i)).toBe(false);
+
+    // Dead allies no longer light anything up either.
+    setRelation(state, 0, 1, 'friend');
+    state.players[1].dead = true;
+    const vis3 = visibleSet(state, 0)!;
+    for (const i of theirs) expect(vis3.has(i)).toBe(false);
   });
 });

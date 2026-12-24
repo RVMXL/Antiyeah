@@ -4,6 +4,15 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.3.2 — 2026-12-24
+
+### Fixed
+
+- Allies are visible through the fog of war again: every hex of an allied player lights the map up for both sides, exactly like the original Antiyoy. The fog cache also refreshes on every state change now, including in-place session updates.
+- The diplomacy panel keeps incoming proposals and player actions apart, like the original: proposals are message cards under an "Incoming proposals" header, the players with their actions follow under a "Players" header.
+- On narrow screens the top bar no longer pushes the Menu button off the screen: status pills and top-bar buttons shrink with ellipsis instead of overflowing.
+- Public games are discoverable from other devices: opening the public list now actually joins the lobby room (before, only hosts created one), hosts re-announce their game every 15 seconds, and the announcement carries the diplomacy setting.
+
 ## 1.3.1 — 2026-12-24
 
 ### Fixed

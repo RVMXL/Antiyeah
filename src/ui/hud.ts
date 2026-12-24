@@ -280,30 +280,32 @@ export class Hud {
       this.dipBody.append(this.infoRow(t('dipNone')));
       return;
     }
-    // Incoming proposals first: they wait for an answer like in the original.
+    // Like in the original, incoming proposals and player actions live apart:
+    // offers are message cards on top, the player list follows below.
     const myOffers = this.offers.filter((o) => o.to === (myPlayer ?? -1));
     if (myOffers.length > 0) {
-      const head = this.el('div', 'hud-dip-head');
-      head.textContent = t('dipIncoming');
-      this.dipBody.append(head);
+      this.dipBody.append(this.headRow(t('dipIncoming')));
       for (const o of myOffers) {
         const from = state.players[o.from];
         if (!from) continue;
         const color = PLAYER_COLORS[from.color % PLAYER_COLORS.length];
-        const rowEl = this.el('div', 'hud-dip-row');
+        const card = this.el('div', 'hud-dip-msg');
+        const line = this.el('div', 'hud-dip-msg-line');
         const chip = this.el('span', 'hud-dip-chip');
         chip.style.background = color.base;
         const nameEl = this.el('span', 'hud-dip-name');
         nameEl.textContent = `${from.name} ${t(o.act === 'peace' ? 'dipOfferPeace' : 'dipOfferFriend')}`;
-        rowEl.append(
-          chip,
-          nameEl,
+        line.append(chip, nameEl);
+        const btns = this.el('div', 'hud-dip-msg-btns');
+        btns.append(
           this.button(t('accept'), () => this.actions.answerDip(o.id, true), 'hud-btn small'),
           this.button(t('decline'), () => this.actions.answerDip(o.id, false), 'hud-btn small'),
         );
-        this.dipBody.append(rowEl);
+        card.append(line, btns);
+        this.dipBody.append(card);
       }
     }
+    this.dipBody.append(this.headRow(t('dipPlayers')));
     const canAct = myPlayer !== null && state.cur === myPlayer && state.winner === null;
     for (let p = 0; p < state.players.length; p++) {
       if (p === myPlayer || state.players[p].dead) continue;
@@ -330,6 +332,12 @@ export class Hud {
       this.dipBody.append(rowEl);
     }
     if (!canAct) this.dipBody.append(this.infoRow(t('notYourTurn')));
+  }
+
+  private headRow(text: string): HTMLElement {
+    const h = this.el('div', 'hud-dip-head');
+    h.textContent = text;
+    return h;
   }
 
   private actionRow(

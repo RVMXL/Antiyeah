@@ -118,9 +118,11 @@ class App implements SessionListener, MenuCallbacks {
     this.session?.pruneDipOffers();
     this.hud.setDipOffers(this.session?.dipOffers ?? []);
     if (st !== this.lastState) {
-      this.renderer.invalidate();
       this.lastState = st;
     }
+    // Sessions may mutate the state object in place; recompute the fog cache
+    // on every event regardless of object identity.
+    this.renderer.invalidate();
     const mapKey = `${st.w}x${st.h}`;
     if (mapKey !== this.lastMapKey) {
       this.lastMapKey = mapKey;
@@ -265,7 +267,7 @@ class App implements SessionListener, MenuCallbacks {
       this.lobby = new LobbyRoom(() => this.menu.refreshAds());
       const publish = (): void => {
         const taken = ns.seats.filter((s) => s !== null).length;
-        this.lobby?.advertise({ id: roomId, name: settings.name, seats: taken, taken, players: settings.players });
+        this.lobby?.advertise({ id: roomId, name: settings.name, seats: taken, taken, players: settings.players, dip: dip === true });
       };
       this.publishAd = publish;
       publish();
@@ -320,6 +322,12 @@ class App implements SessionListener, MenuCallbacks {
 
   refreshLobby(): void {
     this.menu.refreshAds();
+  }
+
+  /** Public-games screen opened: keep a lobby listener so ads can arrive. */
+  enterPublicLobby(): void {
+    if (this.lobby) return;
+    this.lobby = new LobbyRoom(() => this.menu.refreshAds());
   }
 
   startMpGame(): void {

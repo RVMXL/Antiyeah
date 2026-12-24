@@ -244,9 +244,16 @@ export function visibleSet(state: GameState, player: number): Set<number> | null
   const sightOfBld: Record<string, number> = { castle: 4, farm: 1, tower: 3, strong: 5 };
   const visible = new Set<number>();
   const sources: Array<{ i: number; sight: number }> = [];
+  // Like the original: every hex of an allied player lights the map up too.
+  const allied = new Set<number>();
+  if (state.dipOn) {
+    for (let p = 0; p < state.players.length; p++) {
+      if (p !== player && !state.players[p].dead && relationBetween(state, player, p) === 'friend') allied.add(p);
+    }
+  }
   for (let i = 0; i < state.hexes.length; i++) {
     const hex = state.hexes[i];
-    if (hex.owner !== player) continue;
+    if (hex.owner !== player && !allied.has(hex.owner)) continue;
     let sight = 0;
     if (hex.unit) sight = Math.max(sight, 1);
     if (hex.bld) sight = Math.max(sight, sightOfBld[hex.bld]);

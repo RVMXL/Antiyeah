@@ -27,6 +27,8 @@ export interface MenuCallbacks {
   ): void;
   joinPrivate(code: string): void;
   refreshLobby(): void;
+  /** The public-games list screen opened: make sure a lobby listener exists. */
+  enterPublicLobby(): void;
   startMpGame(): void;
   leaveMp(): void;
 }
@@ -260,6 +262,7 @@ export class Menu {
         this.renderMpHost(card);
         break;
       case 'mp-join':
+        this.cb.enterPublicLobby();
         this.renderMpJoin(card);
         break;
       case 'mp-lan-host':
