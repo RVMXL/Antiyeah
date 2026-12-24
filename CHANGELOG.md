@@ -4,6 +4,18 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.6.0 — 2026-12-24
+
+### Fixed
+
+- Multiplayer now works on networks where peer-to-peer WebRTC cannot open at all — carrier-grade NAT (phone hotspot), a VPN running as a system proxy, or a firewall that allows only WSS/TCP from a whitelist. Previously the joiner froze on the default P1..P8 lobby (seeing themselves as P1, no host nick, no colors) and the host never saw the joiner, because signaling reached both devices but the UDP/TURN data path did not.
+- A player who closes the tab without a goodbye no longer stalls the match: the host now watches a 10-second heartbeat and returns a silent seat (35 s of silence) to the AI, and the explicit goodbye message remains as the fast path.
+
+### Added
+
+- Automatic relay fallback. A joiner tries WebRTC for 12 seconds; if the welcome has not come back, the game switches to the very same Nostr relay room that already carried the lobby — every message (hello, welcome, colors, start, commands, diplomacy) then flows over WSS. The host listens on both paths at once, so relay joiners and direct joiners sit in one game. A toast announces the switch.
+- Relay joiners keep their seat identity by their signing pubkey, say goodbye on teardown, and are re-seated by token on reconnect.
+
 ## 1.5.0 — 2026-12-24
 
 ### Fixed

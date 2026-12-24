@@ -302,6 +302,8 @@ export class NetSession extends BaseSession {
   /** Pending diplomacy proposals: target seat -> offer. */
   pendingDip = new Map<number, { act: 'peace' | 'friend'; from: number }>();
   connected = false;
+  /** Set when the welcome came back — hello retries stop on this. */
+  welcomed = false;
   started = false;
   roomId = '';
   myToken = '';
@@ -340,6 +342,47 @@ export class NetSession extends BaseSession {
       }
     });
     transport.onPeerLeave((peerId) => this.handleLeave(peerId, isHost));
+    this.stopHeartbeat();
+    if (!isHost) {
+      // Relay events carry no disconnect: the host watches this heartbeat
+      // and returns a silent seat to AI.
+      this.heartbeat = setInterval(() => transport.send({ t: 'ping' }), 10000) as unknown as number;
+    }
+  }
+
+  private heartbeat: number | null = null;
+
+  private stopHeartbeat(): void {
+    if (this.heartbeat !== null) {
+      window.clearInterval(this.heartbeat);
+      this.heartbeat = null;
+    }
+  }
+
+  /** Host: remember who is alive; a silent seat is a left seat. */
+  private lastSeen = new Map<string, number>();
+  private presenceWatch: number | null = null;
+
+  private startPresenceWatch(): void {
+    if (this.presenceWatch !== null) return;
+    this.lastSeen.clear();
+    this.presenceWatch = setInterval(() => {
+      const now = Date.now();
+      for (let i = 0; i < this.seats.length; i++) {
+        const peer = this.seats[i];
+        if (!peer || this.seats[i] === 'host') continue;
+        const seen = this.lastSeen.get(peer) ?? 0;
+        if (seen > 0 && now - seen > 35000) this.handleLeave(peer, true);
+      }
+    }, 10000) as unknown as number;
+  }
+
+  private stopPresenceWatch(): void {
+    if (this.presenceWatch !== null) {
+      window.clearInterval(this.presenceWatch);
+      this.presenceWatch = null;
+    }
+    this.lastSeen.clear();
   }
 
   private handleLeave(peerId: string, isHost: boolean): void {
@@ -381,6 +424,8 @@ export class NetSession extends BaseSession {
   }
 
   private handleHostMessage(msg: NetMsg, from: string): void {
+    this.lastSeen.set(from, Date.now());
+    if (msg.t === 'ping') return;
     switch (msg.t) {
       case 'hello': {
         // A returning player with a known token keeps their seat and side —
@@ -403,6 +448,7 @@ export class NetSession extends BaseSession {
         }
         this.seats[seat] = from;
         this.names[seat] = msg.name.slice(0, 24) || `P${seat + 1}`;
+        this.startPresenceWatch();
         // Grant the preferred color when free, otherwise the first free one.
         if (!this.grantColor(seat, msg.color)) {
           const taken = new Set<number>(this.seatColors.filter((c, i) => i !== seat && c >= 0));
@@ -431,6 +477,12 @@ export class NetSession extends BaseSession {
         const seat = this.seats.indexOf(from);
         if (seat < 0) return;
         this.applyRemoteCommand(msg.c, seat);
+        break;
+      }
+      case 'bye': {
+        // Relay joiners carry no disconnect signal — an explicit goodbye frees
+        // the seat (and returns it to AI if the game already started).
+        this.handleLeave(from, true);
         break;
       }
       case 'color': {
@@ -470,6 +522,7 @@ export class NetSession extends BaseSession {
         this.seatColors = msg.colors;
         this.myColor = msg.colors[msg.seat] ?? -1;
         this.connected = true;
+        this.welcomed = true;
         this.listener?.onLobbyChange();
         this.listener?.onConnected();
         break;
@@ -705,6 +758,8 @@ export class NetSession extends BaseSession {
 
   leave(): void {
     super.leave();
+    this.stopHeartbeat();
+    this.stopPresenceWatch();
     this.transport?.leave();
     this.transport = null;
     this.leaveLobby();

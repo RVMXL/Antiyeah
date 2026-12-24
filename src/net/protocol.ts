@@ -116,6 +116,8 @@ export type NetMsg =
   | { t: 'names'; names: string[]; colors: number[] }
   | { t: 'color'; c: number }
   | { t: 'colorTaken'; c: number }
+  | { t: 'bye' }
+  | { t: 'ping' }
   | { t: 'start'; s: SerializedState; names: string[] }
   | { t: 'state'; s: SerializedState }
   | { t: 'cmd'; c: Command; from: number }

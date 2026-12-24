@@ -7,6 +7,7 @@ import { getLang, t } from './ui/i18n';
 import { LocalSession, LobbyRoom, NetSession, type BaseSession, type GameAd, type SessionListener } from './net/session';
 import { WSTransport, type Transport } from './net/transport';
 import { RelayPool, roomChannel } from './net/nostr';
+import { HostCompositeTransport, RelayTransport } from './net/relay';
 import { WebRtcPoolTransport } from './net/webrtc';
 import { UNIT_STATS, type Difficulty, type MapSize } from './core/constants';
 import { moveZone, neighbors, provinceHexes, recruitTargets, relationBetween } from './core/rules';
@@ -68,6 +69,10 @@ class App implements SessionListener, MenuCallbacks {
   private lastMapKey = '';
 
   constructor() {
+    window.addEventListener('pagehide', () => {
+      const ns = this.netSession;
+      if (ns && ns.mode === 'client' && ns.connected) ns.transport?.send({ t: 'bye' });
+    });
     this.canvas = document.getElementById('game-canvas') as HTMLCanvasElement;
     this.renderer = new Renderer(this.canvas, this.cam);
     this.hud = new Hud({
@@ -262,13 +267,11 @@ class App implements SessionListener, MenuCallbacks {
     if (privateCode) {
       this.privateCode = privateCode;
       const roomId = `p-${privateCode}`;
-      const transport = this.newWebRtcTransport(roomId, true);
-      ns.attachGameTransport(transport, true);
+      ns.attachGameTransport(this.newHostTransport(roomId), true);
     } else {
       const roomId = `g-${randomCode()}${Date.now().toString(36).slice(-4)}`;
       ns.roomId = roomId;
-      const transport = this.newWebRtcTransport(roomId, true);
-      ns.attachGameTransport(transport, true);
+      ns.attachGameTransport(this.newHostTransport(roomId), true);
       this.lobby = new LobbyRoom(() => this.menu.refreshAds());
       const publish = (): void => {
         const taken = ns.seats.filter((s) => s !== null).length;
@@ -285,9 +288,28 @@ class App implements SessionListener, MenuCallbacks {
 
   /** One RelayPool per room; signaling flows over Nostr, data over WebRTC. */
   private newWebRtcTransport(roomId: string, isHost: boolean): WebRtcPoolTransport {
+    const pool = this.newPool(roomId);
+    return new WebRtcPoolTransport(pool, roomId, isHost);
+  }
+
+  private newPool(roomId: string): RelayPool {
     const pool = new RelayPool();
     pool.useChannel(roomChannel('antiyeah-mp-v1', roomId));
-    return new WebRtcPoolTransport(pool, roomId, isHost);
+    return pool;
+  }
+
+  /**
+   * The host listens on both paths at once: WebRTC data channels for peers
+   * whose networks allow them, and the Nostr relay room for everyone else
+   * (carrier-grade NAT, VPN system proxies, UDP-filtered networks). Every
+   * joiner ends up active on exactly one path, so broadcasting over both
+   * never duplicates a message.
+   */
+  private newHostTransport(roomId: string): HostCompositeTransport {
+    const pool = this.newPool(roomId);
+    const rtc = new WebRtcPoolTransport(pool, roomId, true);
+    const relay = new RelayTransport(pool, roomId, true);
+    return new HostCompositeTransport(rtc, relay);
   }
 
   private publishAd: (() => void) | null = null;
@@ -299,17 +321,39 @@ class App implements SessionListener, MenuCallbacks {
    * a hello sent into a dying channel used to leave the joiner stuck on the
    * default P1..P8 lobby with no start message ever arriving.
    */
-  private startHelloRetry(ns: NetSession, transport: Transport): void {
+  /**
+   * WebRTC first: if the data channel has not opened (and the welcome has
+   * not come back) within 12 seconds, the network almost certainly blocks
+   * peer-to-peer UDP (carrier-grade NAT, VPN system proxies). The very same
+   * Nostr room then carries the game messages over WSS instead.
+   */
+  private connectJoiner(ns: NetSession, roomId: string): void {
+    const pool = this.newPool(roomId);
+    const rtc = new WebRtcPoolTransport(pool, roomId, false);
+    ns.attachGameTransport(rtc, false);
+    void rtc.startOffer();
+    rtc.onPeerJoin(() => ns.transport?.send(this.helloMsg()));
+    this.startHelloRetry(ns);
+    window.setTimeout(() => {
+      if (this.netSession !== ns || ns.welcomed || ns.mode !== 'client') return;
+      const relay = new RelayTransport(pool, roomId, false);
+      ns.attachGameTransport(relay, false);
+      this.onToast('relayFallback');
+      ns.transport?.send(this.helloMsg());
+    }, 12000);
+  }
+
+  private startHelloRetry(ns: NetSession): void {
     if (this.helloRetry !== null) window.clearInterval(this.helloRetry);
     let ticks = 0;
     this.helloRetry = window.setInterval(() => {
       ticks++;
-      if (ns.connected || ticks > 24) {
+      if (ns.welcomed || ticks > 40 || this.netSession !== ns) {
         window.clearInterval(this.helloRetry!);
         this.helloRetry = null;
         return;
       }
-      transport.send(this.helloMsg());
+      ns.transport?.send(this.helloMsg());
     }, 2500);
   }
 
@@ -331,11 +375,7 @@ class App implements SessionListener, MenuCallbacks {
     ns.myColor = saved.color;
     this.netSession = ns;
     this.session = ns;
-    const transport = this.newWebRtcTransport(ad.id, false);
-    ns.attachGameTransport(transport, false);
-    void transport.startOffer();
-    transport.onPeerJoin(() => transport.send(this.helloMsg()));
-    this.startHelloRetry(ns, transport);
+    this.connectJoiner(ns, ad.id);
     this.menu.open('lobby');
     this.onLobbyChange();
   }
@@ -349,11 +389,7 @@ class App implements SessionListener, MenuCallbacks {
     this.netSession = ns;
     this.session = ns;
     this.privateCode = code;
-    const transport = this.newWebRtcTransport(`p-${code}`, false);
-    ns.attachGameTransport(transport, false);
-    void transport.startOffer();
-    transport.onPeerJoin(() => transport.send(this.helloMsg()));
-    this.startHelloRetry(ns, transport);
+    this.connectJoiner(ns, `p-${code}`);
     this.menu.open('lobby');
     this.onLobbyChange();
   }
