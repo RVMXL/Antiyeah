@@ -470,3 +470,13 @@ body {
   flex: 1 1 auto;
   min-width: 90px;
 }
+
+.hud-dip-head {
+  color: var(--text, #eee);
+  font-size: 12px;
+  font-weight: 600;
+  opacity: 0.75;
+  margin: 10px 0 2px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}

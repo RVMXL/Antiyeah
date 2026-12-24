@@ -14,11 +14,19 @@ export interface SessionListener {
   onLobbyChange(): void;
   onConnected(): void;
   onGameOver(): void;
-  /** An AI (or remote player) proposed peace/friendship to the local human. */
-  onDipOffer(from: number, act: 'peace' | 'friend', respond: (accept: boolean) => void): void;
+  /** The set of pending diplomacy proposals aimed at humans changed. */
+  onDipOffersChanged(): void;
 }
 
 export type SessionMode = 'local' | 'host' | 'client';
+
+/** A diplomacy proposal (peace / alliance) waiting for a human's answer. */
+export interface DipOffer {
+  id: number;
+  from: number;
+  to: number;
+  act: 'peace' | 'friend';
+}
 
 /** Base class: holds the state and drives AI seats with a small delay. */
 export abstract class BaseSession {
@@ -28,6 +36,50 @@ export abstract class BaseSession {
   listener: SessionListener | null = null;
   protected aiTimer: number | null = null;
   protected busy = false;
+  /** Proposals waiting for a human answer; they stay until answered or stale. */
+  dipOffers: DipOffer[] = [];
+  private dipOfferSeq = 0;
+
+  /** Queue an incoming proposal for a human seat and notify the UI. */
+  protected pushDipOffer(from: number, to: number, act: 'peace' | 'friend'): void {
+    this.dipOffers.push({ id: ++this.dipOfferSeq, from, to, act });
+    this.listener?.onDipOffersChanged();
+  }
+
+  /** The human answered a queued proposal: apply or relay it. */
+  answerDipOffer(id: number, accept: boolean): void {
+    const at = this.dipOffers.findIndex((o) => o.id === id);
+    if (at < 0) return;
+    const offer = this.dipOffers[at] as DipOffer;
+    this.dipOffers.splice(at, 1);
+    if (this.mode === 'client') {
+      // The host holds the authority; the answer travels back to them.
+      this.relayDipAnswer(offer, accept);
+    } else {
+      this.resolveAiDipOffer(offer.from, offer.to, offer.act, accept);
+    }
+    this.listener?.onDipOffersChanged();
+    this.listener?.onStateChange();
+  }
+
+  /** Client sessions override this to ship the answer to the host. */
+  protected relayDipAnswer(offer: DipOffer, accept: boolean): void {
+    void offer;
+    void accept;
+  }
+
+  /** Drop proposals that can no longer be answered (game over, dead or stale side). */
+  pruneDipOffers(): void {
+    const st = this.state;
+    if (!st) return;
+    const alive = (p: number): boolean => Boolean(st.players[p]) && !st.players[p].dead;
+    const fits = (o: DipOffer): boolean =>
+      st.winner === null && alive(o.from) && alive(o.to) &&
+      (o.act === 'peace' ? relationBetween(st, o.from, o.to) === 'enemy' : relationBetween(st, o.from, o.to) === 'neutral');
+    const before = this.dipOffers.length;
+    this.dipOffers = this.dipOffers.filter(fits);
+    if (this.dipOffers.length !== before) this.listener?.onDipOffersChanged();
+  }
 
   isMyTurn(): boolean {
     if (!this.state) return false;
@@ -93,16 +145,15 @@ export abstract class BaseSession {
     this.aiTimer = window.setTimeout(tick, 300);
   }
 
-  /** Route an AI proposal to a human player: a local dialog or a net offer. */
+  /** Route an AI proposal to a human player: a queued offer or a net relay. */
   protected handleAiDipOffer(from: number, to: number, act: 'peace' | 'friend'): void {
     if (!this.state) return;
-    const respond = (accept: boolean): void => {
-      this.resolveAiDipOffer(from, to, act, accept);
-    };
     if (this.state.players[to].kind === 'local') {
-      this.listener?.onDipOffer(from, act, respond);
+      this.pushDipOffer(from, to, act);
     } else {
-      this.sendDipOfferToSeat(from, to, act, respond);
+      this.sendDipOfferToSeat(from, to, act, () => {
+        /* the answer arrives as a dipResp message */
+      });
     }
   }
 
@@ -364,8 +415,8 @@ export class NetSession extends BaseSession {
         const pending = this.pendingDip.get(seat);
         if (!pending || pending.act !== msg.act || pending.from !== msg.from) return;
         this.pendingDip.delete(seat);
+        // The resolveAiDipOffer override broadcasts the updated state.
         this.resolveAiDipOffer(pending.from, seat, pending.act, msg.accept);
-        this.broadcast({ t: 'state', s: serializeState(this.state) });
         break;
       }
       default:
@@ -411,16 +462,9 @@ export class NetSession extends BaseSession {
         break;
       }
       case 'dipOffer': {
-        // The host relays a proposal to this human seat; answer flows back.
-        this.listener?.onDipOffer(msg.from, msg.act, (accept) => {
-          this.transport?.send({
-            t: 'dipResp',
-            act: msg.act,
-            from: msg.from,
-            to: this.myPlayer ?? -1,
-            accept,
-          });
-        });
+        // The host relays a proposal to this human seat; it queues in the
+        // diplomacy panel and the answer travels back as a dipResp.
+        this.pushDipOffer(msg.from, this.myPlayer ?? -1, msg.act);
         break;
       }
       case 'reject': {
@@ -531,6 +575,22 @@ export class NetSession extends BaseSession {
     this.started = true;
     this.broadcast({ t: 'start', s: serializeState(state), names: this.names });
     this.listener?.onStateChange();
+  }
+
+  /** Host authority: after an answer is applied, resync every seat. */
+  protected resolveAiDipOffer(
+    from: number,
+    to: number,
+    act: 'peace' | 'friend',
+    accept: boolean,
+  ): void {
+    super.resolveAiDipOffer(from, to, act, accept);
+    if (this.started && this.state) this.broadcast({ t: 'state', s: serializeState(this.state) });
+  }
+
+  /** Ship a queued proposal's answer back to the host. */
+  protected relayDipAnswer(offer: DipOffer, accept: boolean): void {
+    this.transport?.send({ t: 'dipResp', act: offer.act, from: offer.from, to: offer.to, accept });
   }
 
   /** Relay an AI proposal to a remote human seat and wait for the answer. */

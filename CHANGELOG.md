@@ -4,6 +4,14 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.3.1 — 2026-12-24
+
+### Fixed
+
+- Fog of war hides opponents again: outside the vision radius only the terrain is drawn (land, water, trees); enemy colors, province borders, buildings and units appear only within sight, as in the original.
+- Incoming diplomacy proposals (peace, alliance) no longer overwrite each other: they queue in the diplomacy panel with Accept / Decline buttons, the panel button shows a pending count, and stale proposals disappear on their own (game over, a dead or no-longer-valid side). In multiplayer an answer reaches every seat: the host resyncs the state after a proposal is resolved.
+- Province borders follow the hex geometry exactly: the thick border used to be decided against the mirrored diagonal neighbor, which cut it through provinces and left gaps on diagonal joints.
+
 ## 1.3.0 — 2026-12-24
 
 ### Added

@@ -1,4 +1,4 @@
-import { hexCorners, hexToPixel, HEX_DIRS } from '../core/hex';
+import { hexCorners, hexToPixel, EDGE_DIRS } from '../core/hex';
 import { NEUTRAL_COLOR, PLAYER_COLORS, UNIT_STATS } from '../core/constants';
 import { visibleSet } from '../core/rules';
 import type { GameState, Hex } from '../core/types';
@@ -71,6 +71,11 @@ export class Renderer {
     ctx.fillRect(0, 0, rect.width, rect.height);
 
     const visible = this.visibility(state, viewer);
+    // Under fog of war a hex outside the viewer's sight reveals only terrain:
+    // its owner's color, borders, buildings and units stay hidden. Own hexes
+    // are always drawn as their own (the player knows their own land).
+    const hiddenAt = (i: number): boolean => visible !== null && !visible.has(i) && state.hexes[i].owner !== viewer;
+    const drawnOwner = (i: number): number => (hiddenAt(i) ? -1 : state.hexes[i].owner);
     const size = HEX_SIZE;
     const corners = (i: number): Array<{ x: number; y: number }> => {
       const { q, r } = axialOf(state, i);
@@ -92,7 +97,7 @@ export class Renderer {
         ctx.fill();
         continue;
       }
-      if (hex.owner >= 0) {
+      if (hex.owner >= 0 && !hiddenAt(i)) {
         const c = PLAYER_COLORS[state.players[hex.owner]?.color % PLAYER_COLORS.length] ?? NEUTRAL_COLOR;
         ctx.fillStyle = c.base;
       } else {
@@ -110,19 +115,22 @@ export class Renderer {
     for (let i = 0; i < state.hexes.length; i++) {
       const hex = state.hexes[i];
       if (hex.terrain !== 'land') continue;
-      const owner = hex.owner;
+      const owner = drawnOwner(i);
       const { q, r } = axialOf(state, i);
       const center = hexToPixel(q, r, size);
       const pts = hexCorners(center.x, center.y, size);
       for (let d = 0; d < 6; d++) {
-        const nq = q + HEX_DIRS[d].q;
-        const nr = r + HEX_DIRS[d].r;
+        // Edge d lies between corners d and d+1 and faces EDGE_DIRS[d] —
+        // not HEX_DIRS[d] (the diagonal neighbor order differs).
+        const nq = q + EDGE_DIRS[d].q;
+        const nr = r + EDGE_DIRS[d].r;
         let border = false;
         if (nq < 0 || nr < 0 || nq >= state.w || nr >= state.h) {
           border = true;
         } else {
-          const nh = state.hexes[nr * state.w + nq];
-          const ownerN = nh.terrain === 'land' ? nh.owner : -1;
+          const ni = nr * state.w + nq;
+          const nh = state.hexes[ni];
+          const ownerN = nh.terrain === 'land' ? drawnOwner(ni) : -1;
           if (ownerN !== owner) border = true;
         }
         if (!border) continue;

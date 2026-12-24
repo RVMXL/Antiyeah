@@ -2,6 +2,7 @@ import { BUILDING_STATS, UNIT_STATS, PLAYER_COLORS, type Relation } from '../cor
 import { dipReady, farmPrice, provinceIncome, provinceHexes, relationBetween } from '../core/rules';
 import { buildingName, t, unitName } from './i18n';
 import type { GameState, UnitType } from '../core/types';
+import type { DipOffer } from '../net/session';
 
 /** What the player is about to place after picking a row in the panel. */
 export type Placement =
@@ -15,6 +16,8 @@ export interface HudActions {
   openMenu(): void;
   /** Diplomatic action of the local player towards another player. */
   dipAct(act: 'war' | 'peace' | 'friend', to: number): void;
+  /** Answer an incoming peace/alliance proposal listed in the panel. */
+  answerDip(id: number, accept: boolean): void;
 }
 
 export class Hud {
@@ -30,9 +33,7 @@ export class Hud {
   private dipBtn: HTMLButtonElement;
   private dipPanel: HTMLElement;
   private dipBody: HTMLElement;
-  private dialog: HTMLElement;
-  private dialogText: HTMLElement;
-  private dialogButtons: HTMLElement;
+  private offers: DipOffer[] = [];
   private toastArea: HTMLElement;
   private overlay: HTMLElement;
   private overlayText: HTMLElement;
@@ -72,17 +73,12 @@ export class Hud {
     const endBtn = this.button(t('endTurn'), () => this.actions.endTurn(), 'hud-btn primary');
     bottom.append(undoBtn, endBtn);
 
-    this.dialog = this.el('div', 'hud-overlay hidden');
-    this.dialogText = this.el('div', 'hud-overlay-text');
-    this.dialogButtons = this.el('div', 'hud-overlay-buttons');
-    this.dialog.append(this.dialogText, this.dialogButtons);
-
     this.overlay = this.el('div', 'hud-overlay hidden');
     this.overlayText = this.el('div', 'hud-overlay-text');
     this.overlayButtons = this.el('div', 'hud-overlay-buttons');
     this.overlay.append(this.overlayText, this.overlayButtons);
 
-    this.root.append(this.topBar, bottom, this.panel, this.dipPanel, this.toastArea, this.overlay, this.dialog);
+    this.root.append(this.topBar, bottom, this.panel, this.dipPanel, this.toastArea, this.overlay);
   }
 
   private el(tag: string, cls: string): HTMLElement {
@@ -115,6 +111,11 @@ export class Hud {
     this.armed = p;
   }
 
+  /** Latest pending proposals from the session (see BaseSession.dipOffers). */
+  setDipOffers(offers: DipOffer[]): void {
+    this.offers = offers;
+  }
+
   update(state: GameState, myPlayer: number | null, hotseat = false): void {
     const cur = state.players[state.cur];
     const color = cur ? PLAYER_COLORS[cur.color % PLAYER_COLORS.length] : null;
@@ -142,6 +143,9 @@ export class Hud {
     this.round.textContent = `${t('round')} ${state.turn + 1}`;
     this.dipBtn.classList.toggle('hidden', !state.dipOn);
     if (!state.dipOn) this.dipPanel.classList.add('hidden');
+    // Badge: how many proposals wait for this seat's answer.
+    const myOffers = this.offers.filter((o) => o.to === (myPlayer ?? -1));
+    this.dipBtn.textContent = `${t('dipTitle')}${myOffers.length > 0 ? ` (${myOffers.length})` : ''}`;
     if (state.winner !== null) {
       this.turnLabel.textContent = '';
     } else if (hotseat) {
@@ -269,11 +273,36 @@ export class Hud {
   }
 
   private renderDipPanel(state: GameState, myPlayer: number | null): void {
-    if (this.dipPanel.classList.contains('hidden')) return;
+    // Render the body even while hidden: after toggleDipPanel the content
+    // must be there immediately, not on the next state change.
     this.dipBody.textContent = '';
     if (!state.dipOn) {
       this.dipBody.append(this.infoRow(t('dipNone')));
       return;
+    }
+    // Incoming proposals first: they wait for an answer like in the original.
+    const myOffers = this.offers.filter((o) => o.to === (myPlayer ?? -1));
+    if (myOffers.length > 0) {
+      const head = this.el('div', 'hud-dip-head');
+      head.textContent = t('dipIncoming');
+      this.dipBody.append(head);
+      for (const o of myOffers) {
+        const from = state.players[o.from];
+        if (!from) continue;
+        const color = PLAYER_COLORS[from.color % PLAYER_COLORS.length];
+        const rowEl = this.el('div', 'hud-dip-row');
+        const chip = this.el('span', 'hud-dip-chip');
+        chip.style.background = color.base;
+        const nameEl = this.el('span', 'hud-dip-name');
+        nameEl.textContent = `${from.name} ${t(o.act === 'peace' ? 'dipOfferPeace' : 'dipOfferFriend')}`;
+        rowEl.append(
+          chip,
+          nameEl,
+          this.button(t('accept'), () => this.actions.answerDip(o.id, true), 'hud-btn small'),
+          this.button(t('decline'), () => this.actions.answerDip(o.id, false), 'hud-btn small'),
+        );
+        this.dipBody.append(rowEl);
+      }
     }
     const canAct = myPlayer !== null && state.cur === myPlayer && state.winner === null;
     for (let p = 0; p < state.players.length; p++) {
@@ -301,22 +330,6 @@ export class Hud {
       this.dipBody.append(rowEl);
     }
     if (!canAct) this.dipBody.append(this.infoRow(t('notYourTurn')));
-  }
-
-  /** Ask the local human about an incoming peace/alliance proposal. */
-  showDipOffer(fromName: number, act: 'peace' | 'friend', state: GameState, respond: (accept: boolean) => void): void {
-    this.dialogText.textContent = `${state.players[fromName]?.name ?? ''} ${t(act === 'peace' ? 'dipOfferPeace' : 'dipOfferFriend')}`;
-    this.dialogButtons.textContent = '';
-    const yes = this.button(t('accept'), () => {
-      this.dialog.classList.add('hidden');
-      respond(true);
-    }, 'hud-btn primary');
-    const no = this.button(t('decline'), () => {
-      this.dialog.classList.add('hidden');
-      respond(false);
-    }, 'hud-btn');
-    this.dialogButtons.append(yes, no);
-    this.dialog.classList.remove('hidden');
   }
 
   private actionRow(

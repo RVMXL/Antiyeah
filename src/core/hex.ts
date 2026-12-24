@@ -18,6 +18,22 @@ export const HEX_DIRS: ReadonlyArray<Axial> = [
   { q: 0, r: 1 },
 ];
 
+/**
+ * The six axial directions indexed by hex EDGE, not by neighbor order:
+ * edge d is the side between corner d and corner d+1 of a pointy-top hex
+ * (see hexCorners), so it faces [E, SE, SW, W, NW, NE]. Drawing a border
+ * for neighbor HEX_DIRS[d] on edge d puts diagonal borders on the wrong
+ * side; use this array for per-edge rendering.
+ */
+export const EDGE_DIRS: ReadonlyArray<Axial> = [
+  { q: 1, r: 0 }, // E — right vertical edge
+  { q: 0, r: 1 }, // SE — lower-right edge
+  { q: -1, r: 1 }, // SW — lower-left edge
+  { q: -1, r: 0 }, // W — left vertical edge
+  { q: 0, r: -1 }, // NW — upper-left edge
+  { q: 1, r: -1 }, // NE — upper-right edge
+];
+
 export function axialAdd(a: Axial, b: Axial): Axial {
   return { q: a.q + b.q, r: a.r + b.r };
 }

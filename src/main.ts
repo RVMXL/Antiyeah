@@ -58,6 +58,7 @@ class App implements SessionListener, MenuCallbacks {
   private hover: number | null = null;
   private highlights: Highlights = EMPTY_HIGHLIGHTS;
   private netSession: NetSession | null = null;
+  private seenOffers = new Set<number>();
   private lobby: LobbyRoom | null = null;
   private lan: LanTransport | null = null;
   private privateCode = '';
@@ -73,6 +74,7 @@ class App implements SessionListener, MenuCallbacks {
       arm: (p) => this.arm(p),
       openMenu: () => this.backToMenu(),
       dipAct: (act, to) => this.dipAct(act, to),
+      answerDip: (id, accept) => this.session?.answerDipOffer(id, accept),
     });
     this.menu = new Menu(this);
     this.menu.adsProvider = () => (this.lobby ? this.lobby.list() : []);
@@ -112,6 +114,9 @@ class App implements SessionListener, MenuCallbacks {
   onStateChange(): void {
     const st = this.session?.state;
     if (!st) return;
+    // Proposals that can no longer be answered disappear on their own.
+    this.session?.pruneDipOffers();
+    this.hud.setDipOffers(this.session?.dipOffers ?? []);
     if (st !== this.lastState) {
       this.renderer.invalidate();
       this.lastState = st;
@@ -131,10 +136,19 @@ class App implements SessionListener, MenuCallbacks {
     this.hud.toast(text);
   }
 
-  onDipOffer(from: number, act: 'peace' | 'friend', respond: (accept: boolean) => void): void {
-    const st = this.session?.state;
-    if (!st) return;
-    this.hud.showDipOffer(from, act, st, respond);
+  onDipOffersChanged(): void {
+    const session = this.session;
+    const st = session?.state;
+    if (!session || !st) return;
+    // Toast only the proposals that have just arrived.
+    for (const o of session.dipOffers) {
+      if (this.seenOffers.has(o.id)) continue;
+      this.seenOffers.add(o.id);
+      const from = st.players[o.from];
+      if (from) this.hud.toast(`${from.name} ${t(o.act === 'peace' ? 'dipOfferPeace' : 'dipOfferFriend')}`);
+    }
+    this.hud.setDipOffers(session.dipOffers);
+    this.hud.update(st, session.myPlayer ?? null, this.hotseat());
   }
 
   onLobbyChange(): void {
@@ -341,6 +355,7 @@ class App implements SessionListener, MenuCallbacks {
     this.session?.leave();
     this.session = null;
     this.netSession = null;
+    this.seenOffers.clear();
     this.lobby?.leave();
     this.lobby = null;
     this.lan?.leave();
