@@ -13,6 +13,53 @@ import {
 } from './rules';
 import type { Command, GameState, UnitType } from './types';
 
+/* --------------------------- bot personas --------------------------- */
+
+/**
+ * A bot personality: three independent axes sampled per bot at game start.
+ * The combination drives how the bot expands, what it builds and how it
+ * behaves in diplomacy, so two bots rarely play the same game.
+ */
+export interface BotPersona {
+  /** Diplomacy and aggression level. */
+  temper: 'aggressive' | 'opportunist' | 'friendly';
+  /** Land-grab style: far ring first, compact growth, or peasant swarm. */
+  expansion: 'ring' | 'puddle' | 'spam';
+  /** Economy tilt: farms first, balanced, or defense first. */
+  builds: 'farmHeavy' | 'balanced' | 'towerHeavy';
+}
+
+export const DEFAULT_PERSONA: BotPersona = { temper: 'opportunist', expansion: 'puddle', builds: 'balanced' };
+
+/** Deterministic LCG so every client can reproduce the same personalities. */
+export function personaRng(seed: number): () => number {
+  let s = seed >>> 0 || 1;
+  return () => {
+    s = (s * 1103515245 + 12345) >>> 0;
+    return s / 2 ** 32;
+  };
+}
+
+const pick = <T,>(rand: () => number, list: readonly T[]): T => list[Math.floor(rand() * list.length) % list.length];
+
+/** Samples one random persona from all 27 combinations. */
+export function randomPersona(rand: () => number): BotPersona {
+  return {
+    temper: pick(rand, ['aggressive', 'opportunist', 'friendly'] as const),
+    expansion: pick(rand, ['ring', 'puddle', 'spam'] as const),
+    builds: pick(rand, ['farmHeavy', 'balanced', 'towerHeavy'] as const),
+  };
+}
+
+/** One persona per AI seat, derived from the game's initial rng state. */
+export function personaTable(seed: number, playerCount: number, aiSeats: number[]): BotPersona[] {
+  const rand = personaRng(seed ^ 0x5eed11);
+  const table: BotPersona[] = [];
+  for (let i = 0; i < playerCount; i++) table.push(DEFAULT_PERSONA);
+  for (const seat of aiSeats) table[seat] = randomPersona(rand);
+  return table;
+}
+
 /**
  * Heuristic AI in the spirit of the original: grab neutral land with cheap
  * units, grow the economy with farms, guard the border with towers, merge
@@ -20,12 +67,19 @@ import type { Command, GameState, UnitType } from './types';
  * Returns a list of commands; the caller applies them one by one. Invalid
  * plans (stale after earlier commands) are simply rejected by applyCommand.
  */
-export function aiPlayTurn(state: GameState, player: number, difficulty: Difficulty): Command[] {
+export function aiPlayTurn(state: GameState, player: number, difficulty: Difficulty, persona: BotPersona = DEFAULT_PERSONA): Command[] {
   const cmds: Command[] = [];
   const spent: Record<number, number> = {};
   const spentIn = (prov: number): number => spent[prov] ?? 0;
   const spend = (prov: number, amount: number): void => {
     spent[prov] = spentIn(prov) + amount;
+  };
+
+  const castle = state.hexes.findIndex((h) => h.owner === player && h.bld === 'castle');
+  const farBonus = (from: number): number => {
+    if (castle < 0) return 0;
+    const d = distance(state, from, castle);
+    return persona.expansion === 'ring' ? d * 0.6 : persona.expansion === 'puddle' ? -d * 0.4 : 0;
   };
 
   const provs = new Set<number>();
@@ -47,14 +101,15 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
     const income = provinceIncome(state, prov).total;
     const budget = (state.treasury[prov] ?? 0) + income;
 
-    // --- economy: farms (easy bots skip) ---
+    // --- economy: farms; farm-heavy bots keep a low reserve, defense-first
+    //     bots grow slower ---
     if (difficulty !== 'easy') {
+      const farmReserve = persona.builds === 'farmHeavy' ? 12 : persona.builds === 'towerHeavy' ? 50 : 35;
       let farms = hexList.filter((h) => state.hexes[h].bld === 'farm').length;
       let guard = 0;
       while (guard++ < 12) {
         const price = farmPrice(farms);
-        const reserve = difficulty === 'hard' ? 20 : 35;
-        if (budget - spentIn(prov) - price < reserve) break;
+        if (budget - spentIn(prov) - price < farmReserve) break;
         const spot = pickFarmSpot(state, hexList);
         if (spot === null) break;
         cmds.push({ t: 'build', at: spot, bld: 'farm' });
@@ -63,15 +118,23 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
       }
     }
 
-    // --- defense: towers on threatened border hexes ---
-    if (difficulty === 'hard' || (difficulty === 'normal' && state.turn >= 3)) {
+    // --- defense: towers; a defense-first bot towers early and often ---
+    const towersAllowed =
+      persona.builds === 'towerHeavy'
+        ? true
+        : persona.builds === 'farmHeavy'
+          ? state.turn >= 8
+          : difficulty === 'hard' || (difficulty === 'normal' && state.turn >= 3);
+    if (towersAllowed) {
+      const threatNeed = persona.builds === 'towerHeavy' ? 1 : 1;
+      const guard2 = persona.builds === 'towerHeavy' ? 10 : persona.builds === 'farmHeavy' ? 60 : 30;
       for (const h of emptyHexes) {
         if (state.hexes[h].bld) continue;
         const threats = neighbors(state, h).filter((n) => {
           const nh = state.hexes[n];
           return nh.owner >= 0 && nh.owner !== player && !!nh.unit;
         }).length;
-        if (threats >= 1 && budget - spentIn(prov) - BUILDING_STATS.strong.cost > 30) {
+        if (threats >= threatNeed && budget - spentIn(prov) - BUILDING_STATS.strong.cost > guard2) {
           cmds.push({ t: 'build', at: h, bld: 'strong' });
           spend(prov, BUILDING_STATS.strong.cost);
           break;
@@ -83,7 +146,8 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
           const nh = state.hexes[n];
           return nh.owner >= 0 && nh.owner !== player;
         }).length;
-        if (enemiesNear >= 3 && budget - spentIn(prov) - BUILDING_STATS.tower.cost > 25) {
+        const need = persona.builds === 'towerHeavy' ? 1 : 3;
+        if (enemiesNear >= need && budget - spentIn(prov) - BUILDING_STATS.tower.cost > 25) {
           cmds.push({ t: 'build', at: h, bld: 'tower' });
           spend(prov, BUILDING_STATS.tower.cost);
           break;
@@ -91,12 +155,18 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
       }
     }
 
-    // --- recruitment ---
-    const wantUnits = difficulty === 'easy' ? 1 : 3;
+    // --- recruitment; swarm bots raise cheap hordes ---
+    const wantUnits = difficulty === 'easy' ? 1 : persona.expansion === 'spam' ? 4 : 3;
     const ownSpots = [...unitSpots];
     for (let i = 0; i < wantUnits; i++) {
       const unit: UnitType =
-        difficulty === 'easy' || (state.turn < 3 && i === 0) ? 'peasant' : pickRecruitType(state, prov);
+        persona.expansion === 'spam'
+          ? (state.treasury[prov] ?? 0) - spentIn(prov) >= 60 && i === 0
+            ? 'spearman'
+            : 'peasant'
+          : difficulty === 'easy' || (state.turn < 3 && i === 0)
+            ? 'peasant'
+            : pickRecruitType(state, prov, spentIn(prov));
       const price = UNIT_STATS[unit].cost;
       if (budget - spentIn(prov) - price < 0) break;
       let spot: number | undefined = ownSpots.shift();
@@ -135,10 +205,17 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
       } else {
         score = 20;
       }
+      // Personality shaping: ring-grabbers reach far, puddle-growers hug the
+      // core, aggressors prize enemy land, friends avoid starting fights.
+      if (th.owner < 0) score += farBonus(i);
+      if (th.owner >= 0 && th.owner !== player) {
+        if (persona.temper === 'aggressive') score += 12;
+        if (persona.temper === 'friendly') score -= 20;
+      }
       score -= distance(state, i, t) * 0.1;
       plans.push({ cmd: { t: 'capture', from: i, to: t }, score });
     }
-    if (difficulty === 'hard') {
+    if (difficulty === 'hard' || persona.builds === 'farmHeavy') {
       for (const n of neighbors(state, i)) {
         const nh = state.hexes[n];
         if (nh.owner === player && nh.tree && !nh.unit && (state.treasury[nh.prov] ?? 0) < 15) {
@@ -149,7 +226,7 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
   }
 
   // --- merges (normal + hard): strengthen units on the front line ---
-  if (difficulty !== 'easy') {
+  if (difficulty !== 'easy' && persona.expansion !== 'spam') {
     const unitHexes: number[] = [];
     for (let i = 0; i < state.hexes.length; i++) {
       const hex = state.hexes[i];
@@ -170,8 +247,9 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
           const nh = state.hexes[n];
           return nh.owner >= 0 && nh.owner !== player;
         });
+        const mergeBonus = persona.builds === 'towerHeavy' ? 75 : 60;
         if (enemyNear && UNIT_STATS[targetType].power > UNIT_STATS[ub.type].power) {
-          plans.push({ cmd: { t: 'merge', from: a, to: b }, score: 60 });
+          plans.push({ cmd: { t: 'merge', from: a, to: b }, score: mergeBonus });
           break;
         }
       }
@@ -179,8 +257,10 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
   }
 
   plans.sort((x, y) => y.score - x.score);
+  const skipScore = persona.temper === 'aggressive' ? 0 : persona.temper === 'friendly' ? 120 : 100;
+  const skipChance = persona.temper === 'aggressive' ? 0 : difficulty === 'easy' ? 0.5 : 0.2;
   for (const p of plans) {
-    if (difficulty === 'easy' && p.score < 100 && Math.random() < 0.5) continue;
+    if (p.score < skipScore && skipChance > 0 && Math.random() < skipChance) continue;
     cmds.push(p.cmd);
   }
 
@@ -188,8 +268,8 @@ export function aiPlayTurn(state: GameState, player: number, difficulty: Difficu
   return cmds;
 }
 
-function pickRecruitType(state: GameState, prov: number): UnitType {
-  const money = state.treasury[prov] ?? 0;
+function pickRecruitType(state: GameState, prov: number, spentSoFar = 0): UnitType {
+  const money = (state.treasury[prov] ?? 0) - spentSoFar;
   if (money >= 40) return 'knight';
   if (money >= 30) return 'baron';
   if (money >= 20) return 'spearman';
@@ -251,10 +331,11 @@ export interface DipAction {
 
 /**
  * Turn-start diplomacy of an AI player, in the spirit of the original
- * DiplomaticAI: propose peace when losing (or fighting on several fronts),
- * befriend strong neutral players, declare war on weaker bordering rivals.
+ * DiplomaticAI, filtered through the bot's temper: aggressors skip friendship
+ * and start wars early, friends never attack first and seek alliances,
+ * opportunists behave like the original.
  */
-export function aiDipActions(state: GameState, me: number, difficulty: Difficulty): DipAction[] {
+export function aiDipActions(state: GameState, me: number, difficulty: Difficulty, persona: BotPersona = DEFAULT_PERSONA): DipAction[] {
   const out: DipAction[] = [];
   if (!state.dipOn) return out;
   const mePower = playerPower(state, me);
@@ -268,15 +349,18 @@ export function aiDipActions(state: GameState, me: number, difficulty: Difficult
     if (relationBetween(state, me, r) === 'enemy') wars++;
   }
 
+  const peaceFear = persona.temper === 'friendly' ? 0.9 : persona.temper === 'aggressive' ? 1.5 : 1.25;
+  const peaceCrowd = persona.temper === 'friendly' ? 1 : persona.temper === 'aggressive' ? 3 : 2;
+
   // Peace first: being at war with several players or losing the race is a
   // good reason to stop one war.
   for (const r of rivals) {
     if (relationBetween(state, me, r) !== 'enemy' || !dipReady(state, me, r)) continue;
     const rp = playerPower(state, r);
     const otherWars = wars - 1;
-    if (rp > mePower * 1.25 || (otherWars >= 2 && rp >= mePower * 0.6)) {
+    if (rp > mePower * peaceFear || (otherWars >= peaceCrowd && rp >= mePower * 0.6)) {
       if (state.players[r].kind === 'ai') {
-        if (aiAcceptsDip(state, r, me, 'peace')) {
+        if (aiAcceptsDip(state, r, me, 'peace', persona)) {
           out.push({ cmd: { t: 'dip', act: 'peace', to: r } });
           wars--;
         }
@@ -287,31 +371,34 @@ export function aiDipActions(state: GameState, me: number, difficulty: Difficult
     }
   }
 
-  // Friendship: pick one strong neutral player (hard AI is more eager).
-  if (difficulty !== 'easy' && !out.some((a) => a.offer)) {
+  // Friendship: opportunists pick one strong neutral; a friendly bot courts
+  // any peer it can find; an aggressor never asks.
+  if (persona.temper !== 'aggressive' && !out.some((a) => a.offer)) {
     let best = -1;
     let bestPower = 0;
+    const friendBar = persona.temper === 'friendly' ? 0.55 : 1;
     for (const r of rivals) {
       if (relationBetween(state, me, r) !== 'neutral' || !dipReady(state, me, r)) continue;
       const rp = playerPower(state, r);
-      if (rp >= mePower && rp > bestPower) {
+      if (rp >= mePower * friendBar && rp > bestPower) {
         best = r;
         bestPower = rp;
       }
     }
     if (best >= 0) {
       if (state.players[best].kind === 'ai') {
-        if (aiAcceptsDip(state, best, me, 'friend')) out.push({ cmd: { t: 'dip', act: 'friend', to: best } });
+        if (aiAcceptsDip(state, best, me, 'friend', persona)) out.push({ cmd: { t: 'dip', act: 'friend', to: best } });
       } else {
         out.push({ offer: { to: best, act: 'friend' } });
       }
     }
   }
 
-  // War: one new front per turn, against a weaker bordering rival. Easy bots
-  // pick only clearly weaker targets, hard bots are bold.
-  const limit = difficulty === 'easy' ? 0.65 : difficulty === 'normal' ? 0.9 : 1.2;
-  if (wars < 2) {
+  // War: one new front per turn, against a weaker bordering rival. Aggressors
+  // are bold and start early, friends only finish a clearly beaten enemy.
+  const warDelay = persona.temper === 'aggressive' ? 0 : persona.temper === 'friendly' ? 6 : 0;
+  const limit = persona.temper === 'aggressive' ? 1.5 : persona.temper === 'friendly' ? 0.5 : difficulty === 'easy' ? 0.65 : difficulty === 'normal' ? 0.9 : 1.2;
+  if (wars < (persona.temper === 'aggressive' ? 3 : 2) && state.turn >= warDelay) {
     let target = -1;
     let bestScore = -Infinity;
     for (const r of rivals) {
@@ -333,16 +420,19 @@ export function aiDipActions(state: GameState, me: number, difficulty: Difficult
 }
 
 /** Would the AI player `target` accept a proposal from `from`? */
-export function aiAcceptsDip(state: GameState, target: number, from: number, act: 'peace' | 'friend'): boolean {
+export function aiAcceptsDip(state: GameState, target: number, from: number, act: 'peace' | 'friend', persona: BotPersona = DEFAULT_PERSONA): boolean {
   const tp = playerPower(state, target);
   const fp = playerPower(state, from);
   if (act === 'peace') {
     // A side that is clearly winning keeps fighting; a struggling one agrees.
-    return tp < fp * 1.3;
+    const bar = persona.temper === 'friendly' ? 1.6 : persona.temper === 'aggressive' ? 1.0 : 1.3;
+    return tp < fp * bar;
   }
   if (relationBetween(state, target, from) !== 'neutral') return false;
-  // Alliance is for peers, not for much weaker players.
-  return fp >= tp * 0.7;
+  if (persona.temper === 'aggressive') return false; // trusts no one
+  // Alliance is for peers, not for much weaker players; friends are lenient.
+  const bar = persona.temper === 'friendly' ? 0.5 : 0.7;
+  return fp >= tp * bar;
 }
 
 function pickFarmSpot(state: GameState, hexList: number[]): number | null {

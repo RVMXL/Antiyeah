@@ -27,6 +27,8 @@ export interface MenuCallbacks {
     dip: boolean,
   ): void;
   joinPrivate(code: string): void;
+  /** Lobby color pick (R.E.P.O.-style); the app routes host/client paths. */
+  lobbyColor?(c: number): void;
   refreshLobby(): void;
   /** The public-games list screen opened: make sure a lobby listener exists. */
   enterPublicLobby(): void;
@@ -474,6 +476,7 @@ export class Menu {
   }
 
   wsHostCreate: ((s: { players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean; color: number; dip: boolean }) => void) | null = null;
+  lobbyColor: ((c: number) => void) | null = null;
   wsJoinSubmit: (() => void) | null = null;
 
   /**
@@ -584,6 +587,26 @@ export class Menu {
         wait.textContent = t('mpWaitingHost');
         card.append(wait);
       }
+    }
+    // R.E.P.O.-style: everyone picks their own color right in the lobby.
+    if (info && !info.started) {
+      const pick = document.createElement('div');
+      pick.className = 'menu-colors lobby-colors';
+      const myColor = info.colors[info.mySeat] ?? -1;
+      for (let i = 0; i < PLAYER_COLORS.length; i++) {
+        const b = document.createElement('button');
+        b.className = 'menu-swatch' + (i === myColor ? ' active' : '');
+        b.style.background = PLAYER_COLORS[i].base;
+        const takenByOther = info.colors.some((c, idx) => c === i && idx !== info.mySeat && info.seats[idx] !== null);
+        if (takenByOther) {
+          b.classList.add('taken');
+          b.title = t('colorTaken');
+        } else {
+          b.addEventListener('click', () => this.cb.lobbyColor?.(i));
+        }
+        pick.append(b);
+      }
+      card.append(this.row(t('yourColor'), pick));
     }
     card.append(list);
     const stack = document.createElement('div');

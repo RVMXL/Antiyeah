@@ -113,6 +113,9 @@ export interface LobbySettings {
 export type NetMsg =
   | { t: 'hello'; name: string; token: string; color: number }
   | { t: 'welcome'; seat: number; settings: LobbySettings; names: string[]; colors: number[]; tokens: string[] }
+  | { t: 'names'; names: string[]; colors: number[] }
+  | { t: 'color'; c: number }
+  | { t: 'colorTaken'; c: number }
   | { t: 'start'; s: SerializedState; names: string[] }
   | { t: 'state'; s: SerializedState }
   | { t: 'cmd'; c: Command; from: number }

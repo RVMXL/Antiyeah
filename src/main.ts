@@ -291,6 +291,35 @@ class App implements SessionListener, MenuCallbacks {
   }
 
   private publishAd: (() => void) | null = null;
+  private helloRetry: number | null = null;
+
+  /**
+   * The joiner's hello is retried until the welcome comes back: the first
+   * data-channel open may race with the host's answer on real networks, and
+   * a hello sent into a dying channel used to leave the joiner stuck on the
+   * default P1..P8 lobby with no start message ever arriving.
+   */
+  private startHelloRetry(ns: NetSession, transport: Transport): void {
+    if (this.helloRetry !== null) window.clearInterval(this.helloRetry);
+    let ticks = 0;
+    this.helloRetry = window.setInterval(() => {
+      ticks++;
+      if (ns.connected || ticks > 24) {
+        window.clearInterval(this.helloRetry!);
+        this.helloRetry = null;
+        return;
+      }
+      transport.send(this.helloMsg());
+    }, 2500);
+  }
+
+  /** Lobby color pick: the host grants it locally, a client asks the host. */
+  lobbyColor(c: number): void {
+    const ns = this.netSession;
+    if (!ns) return;
+    if (ns.mode === 'host') ns.setMyColor(c);
+    else ns.requestColor(c);
+  }
 
   joinPublic(ad: GameAd): void {
     this.teardownSession();
@@ -306,6 +335,7 @@ class App implements SessionListener, MenuCallbacks {
     ns.attachGameTransport(transport, false);
     void transport.startOffer();
     transport.onPeerJoin(() => transport.send(this.helloMsg()));
+    this.startHelloRetry(ns, transport);
     this.menu.open('lobby');
     this.onLobbyChange();
   }
@@ -323,6 +353,7 @@ class App implements SessionListener, MenuCallbacks {
     ns.attachGameTransport(transport, false);
     void transport.startOffer();
     transport.onPeerJoin(() => transport.send(this.helloMsg()));
+    this.startHelloRetry(ns, transport);
     this.menu.open('lobby');
     this.onLobbyChange();
   }
@@ -378,6 +409,10 @@ class App implements SessionListener, MenuCallbacks {
     this.seenOffers.clear();
     this.lobby?.leave();
     this.lobby = null;
+    if (this.helloRetry !== null) {
+      window.clearInterval(this.helloRetry);
+      this.helloRetry = null;
+    }
     this.wsTransport?.leave();
     this.wsTransport = null;
     this.publishAd = null;

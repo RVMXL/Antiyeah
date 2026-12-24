@@ -4,6 +4,22 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.5.0 — 2026-12-24
+
+### Fixed
+
+- A joiner whose first hello died with a half-open data channel used to stay stuck on the default P1..P8 lobby: no welcome, no names, no colors — and when the host started the game the start message never arrived. The hello is now retried every 2.5 s until the welcome comes back, so all three symptoms disappear together.
+- The lobby roster (names and colors) is re-broadcast to every player after each join or color change, so everyone sees the same picture, not a stale one.
+
+### Added
+
+- Everyone picks their own color in the lobby (R.E.P.O.-style): a palette row sits under the seats; a color taken by another connected player is marked as taken, the host arbitrates conflicts, and the pick is visible to all players instantly.
+- Bot personalities. Each AI side now rolls three independent traits at game start: a temper (aggressive / opportunist / friendly — early wars and no alliances, the old balanced behaviour, or courtship and economy first), an expansion style (far ring first, compact growth from the capital, or cheap peasant swarms), and a building tilt (farms first, balanced, or towers and forts first). 27 combinations total, dealt deterministically from the map seed, so a rematch mixes the cast afresh. In bot-vs-bot runs the roster now produces wars, alliances, extinction of passive sides and visible differences in farm/tower counts instead of a synchronized opening.
+
+### Changed
+
+- A joiner's hello carries the preferred color picked at join time, so newcomers land on a free color close to their taste.
+
 ## 1.4.0 — 2026-12-24
 
 ### Changed (multiplayer architecture)

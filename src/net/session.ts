@@ -1,6 +1,6 @@
 import { generateSkirmish, type SkirmishSettings } from '../core/mapgen';
 import { applyCommand } from '../core/commands';
-import { aiAcceptsDip, aiDipActions, aiPlayTurn } from '../core/ai';
+import { aiAcceptsDip, aiDipActions, aiPlayTurn, DEFAULT_PERSONA, personaTable, type BotPersona } from '../core/ai';
 import { DIP_COOLDOWN, PLAYER_COLORS } from '../core/constants';
 import { relationBetween, setRelation } from '../core/rules';
 import { serializeState, deserializeState, type LobbySettings, type NetMsg, type GameAd } from './protocol';
@@ -36,6 +36,8 @@ export abstract class BaseSession {
   listener: SessionListener | null = null;
   protected aiTimer: number | null = null;
   protected busy = false;
+  /** Per-seat bot personalities; filled when the map is generated. */
+  protected botPersonas: BotPersona[] = [];
   /** Proposals waiting for a human answer; they stay until answered or stale. */
   dipOffers: DipOffer[] = [];
   private dipOfferSeq = 0;
@@ -109,6 +111,18 @@ export abstract class BaseSession {
     return res.ok;
   }
 
+  /**
+   * One random personality per AI seat, derived deterministically from the
+   * generated map so a rematch deals a fresh but reproducible mix.
+   */
+  protected rollBotPersonas(state: GameState): void {
+    const aiSeats: number[] = [];
+    state.players.forEach((p, i) => {
+      if (p.kind === 'ai') aiSeats.push(i);
+    });
+    this.botPersonas = personaTable(state.rng, state.players.length, aiSeats);
+  }
+
   /** Kick the AI loop for seats controlled by the AI. */
   protected scheduleAi(seatCheck: (seat: number) => boolean, difficulty: 'easy' | 'normal' | 'hard'): void {
     if (this.aiTimer !== null) return;
@@ -119,7 +133,8 @@ export abstract class BaseSession {
       if (!seatCheck(st.cur)) return;
       const cur = st.cur;
       // Turn-start diplomacy: wars, peace and friendship proposals.
-      for (const a of aiDipActions(st, cur, difficulty)) {
+      const persona = this.botPersonas[cur] ?? DEFAULT_PERSONA;
+      for (const a of aiDipActions(st, cur, difficulty, persona)) {
         if (a.cmd) {
           this.applyAiCommand(a.cmd, cur);
           this.listener?.onStateChange();
@@ -127,7 +142,7 @@ export abstract class BaseSession {
           this.handleAiDipOffer(cur, a.offer.to, a.offer.act);
         }
       }
-      const cmds = aiPlayTurn(st, cur, difficulty);
+      const cmds = aiPlayTurn(st, cur, difficulty, persona);
       let i = 0;
       const step = (): void => {
         const s = this.state;
@@ -219,6 +234,7 @@ export class LocalSession extends BaseSession {
     super();
     this.settings = settings;
     const state = generateSkirmish(settings);
+    this.rollBotPersonas(state);
     const humans = Math.max(1, Math.min(settings.humans ?? 1, settings.players));
     for (let i = 0; i < state.players.length; i++) {
       state.players[i].name = i < humans ? `Player ${i + 1}` : `Bot ${i + 1}`;
@@ -236,7 +252,7 @@ export class LocalSession extends BaseSession {
       // Proposals to a bot need the bot's consent (original diplomacy flow).
       const target = this.state?.players[cmd.to];
       if (target && target.kind === 'ai' && this.state) {
-        if (!aiAcceptsDip(this.state, cmd.to, this.myPlayer ?? 0, cmd.act)) {
+        if (!aiAcceptsDip(this.state, cmd.to, this.myPlayer ?? 0, cmd.act, this.botPersonas[cmd.to] ?? DEFAULT_PERSONA)) {
           this.listener?.onToast('offerRejected');
           return;
         }
@@ -388,10 +404,8 @@ export class NetSession extends BaseSession {
         this.seats[seat] = from;
         this.names[seat] = msg.name.slice(0, 24) || `P${seat + 1}`;
         // Grant the preferred color when free, otherwise the first free one.
-        const taken = new Set<number>(this.seatColors.filter((c, i) => i !== seat && c >= 0));
-        if (msg.color >= 0 && msg.color < PLAYER_COLORS.length && !taken.has(msg.color)) {
-          this.seatColors[seat] = msg.color;
-        } else {
+        if (!this.grantColor(seat, msg.color)) {
+          const taken = new Set<number>(this.seatColors.filter((c, i) => i !== seat && c >= 0));
           let c = 0;
           while (c < PLAYER_COLORS.length && taken.has(c)) c++;
           this.seatColors[seat] = c % PLAYER_COLORS.length;
@@ -400,6 +414,9 @@ export class NetSession extends BaseSession {
           { t: 'welcome', seat, settings: this.settings, names: this.names, colors: this.seatColors, tokens: [] },
           from,
         );
+        // Everyone sees the refreshed roster (names + colors), not only the
+        // player who just joined.
+        this.broadcast({ t: 'names', names: this.names, colors: this.seatColors });
         if (this.started && this.state) {
           // The seat was played by AI while away: hand it back.
           this.state.players[seat].kind = 'remote';
@@ -414,6 +431,18 @@ export class NetSession extends BaseSession {
         const seat = this.seats.indexOf(from);
         if (seat < 0) return;
         this.applyRemoteCommand(msg.c, seat);
+        break;
+      }
+      case 'color': {
+        // Host authority: a joiner asks for a lobby color.
+        const seat = this.seats.indexOf(from);
+        if (seat < 0 || msg.c < 0 || msg.c >= PLAYER_COLORS.length) return;
+        if (!this.grantColor(seat, msg.c)) {
+          this.transport?.send({ t: 'colorTaken', c: msg.c }, from);
+          return;
+        }
+        this.broadcast({ t: 'names', names: this.names, colors: this.seatColors });
+        this.listener?.onLobbyChange();
         break;
       }
       case 'dipResp': {
@@ -443,6 +472,17 @@ export class NetSession extends BaseSession {
         this.connected = true;
         this.listener?.onLobbyChange();
         this.listener?.onConnected();
+        break;
+      }
+      case 'names': {
+        this.names = msg.names;
+        this.seatColors = msg.colors;
+        if (this.myPlayer !== null) this.myColor = msg.colors[this.myPlayer] ?? -1;
+        this.listener?.onLobbyChange();
+        break;
+      }
+      case 'colorTaken': {
+        this.listener?.onToast('colorTaken');
         break;
       }
       case 'start': {
@@ -507,7 +547,7 @@ export class NetSession extends BaseSession {
         if (peer) this.transport?.send({ t: 'dipOffer', act: cmd.act, from: seat }, peer);
         return;
       }
-      if (!aiAcceptsDip(this.state, cmd.to, seat, cmd.act)) {
+      if (!aiAcceptsDip(this.state, cmd.to, seat, cmd.act, this.botPersonas[cmd.to] ?? DEFAULT_PERSONA)) {
         this.transport?.send({ t: 'reject', why: 'offerRejected' }, this.seats[seat] ?? '');
         return;
       }
@@ -557,6 +597,7 @@ export class NetSession extends BaseSession {
       dip: this.settings.dip,
     };
     const state = generateSkirmish(settings);
+    this.rollBotPersonas(state);
     // Humans keep the color they picked in the lobby; bots and unfilled
     // human seats take distinct colors from the rest of the palette.
     const used = new Set<number>();
@@ -616,6 +657,37 @@ export class NetSession extends BaseSession {
     void respond; // the answer arrives as a dipResp message
     this.pendingDip.set(to, { act, from });
     this.transport?.send({ t: 'dipOffer', act, from }, peer);
+  }
+
+  /**
+   * Host-side color grant: succeeds only when the color is not held by
+   * another occupied seat. Returns false and leaves the state untouched
+   * when the color is already taken.
+   */
+  private grantColor(seat: number, color: number): boolean {
+    if (color < 0 || color >= PLAYER_COLORS.length) return false;
+    for (let i = 0; i < this.seatColors.length; i++) {
+      if (i !== seat && this.seatColors[i] === color && this.seats[i] !== null) return false;
+    }
+    this.seatColors[seat] = color;
+    if (this.myPlayer === seat) this.myColor = color;
+    return true;
+  }
+
+  /** Client: ask the host to switch my lobby color (R.E.P.O.-style pick). */
+  requestColor(color: number): void {
+    this.transport?.send({ t: 'color', c: color });
+  }
+
+  /** Host: switch my own lobby color and tell everyone. */
+  setMyColor(color: number): void {
+    if (this.mode !== 'host') return;
+    if (!this.grantColor(this.myPlayer ?? 0, color)) {
+      this.listener?.onToast('colorTaken');
+      return;
+    }
+    this.broadcast({ t: 'names', names: this.names, colors: this.seatColors });
+    this.listener?.onLobbyChange();
   }
 
   sendCommand(cmd: Command): void {
