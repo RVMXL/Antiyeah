@@ -4,8 +4,8 @@ import { aiAcceptsDip, aiDipActions, aiPlayTurn } from '../core/ai';
 import { DIP_COOLDOWN, PLAYER_COLORS } from '../core/constants';
 import { relationBetween, setRelation } from '../core/rules';
 import { serializeState, deserializeState, type LobbySettings, type NetMsg, type GameAd } from './protocol';
-import { LanTransport, TrysteroTransport, TURN_SERVERS, type Transport } from './transport';
-import { joinRoom } from '@trystero-p2p/mqtt';
+import { WSTransport, type Transport } from './transport';
+import { RelayPool, roomChannel } from './nostr';
 import type { Command, GameState, PlayerKind } from '../core/types';
 
 export interface SessionListener {
@@ -299,6 +299,10 @@ export class NetSession extends BaseSession {
     this.seats = new Array<string | null>(settings.players).fill(null);
     this.seatColors = new Array<number>(settings.players).fill(-1);
     this.seatTokens = new Array<string | null>(settings.players).fill(null);
+    if (mode === 'host') {
+      // The host owns seat 0; joiners are seated after it.
+      this.seats[0] = 'host';
+    }
     this.names = defaultNames(settings.players);
     const bots = Math.max(0, Math.min(settings.bots ?? 0, settings.players - 1));
     this.botSeats = new Array<boolean>(settings.players).fill(false);
@@ -370,6 +374,10 @@ export class NetSession extends BaseSession {
           seat = this.seats.indexOf(from);
           if (seat < 0) {
             seat = this.seats.findIndex((s, i) => s === null && !this.botSeats[i]);
+            if (seat < 0) {
+              // No free human seat: a reserve bot may be displaced by a real player.
+              seat = this.seats.findIndex((s) => s === null);
+            }
             if (seat < 0) {
               this.transport?.send({ t: 'reject', why: 'roomFull' }, from);
               return;
@@ -641,55 +649,49 @@ export class NetSession extends BaseSession {
 /* ------------------------------------------------------------------ */
 
 export class LobbyRoom {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private room: any = null;
-  private ads = new Map<string, GameAd>();
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private sendAd: any = null;
+  private pool = new RelayPool();
+  private ads = new Map<string, { ad: GameAd; seen: number }>();
   private myAd: GameAd | null = null;
   private timer: number | null = null;
-  onUpdate: (() => void) | null = null;
+  private update: () => void;
 
   constructor(onUpdate?: () => void) {
-    this.onUpdate = onUpdate ?? null;
-    const room = joinRoom({ appId: 'antiyeah-mp-v1', turnConfig: TURN_SERVERS }, 'lobby');
-    this.room = room;
-    const adAction = room.makeAction<string>('adv');
-    this.sendAd = adAction.send;
-    adAction.onMessage((data, ctx) => {
+    this.update = onUpdate ?? (() => {});
+    this.pool.useChannel(roomChannel('antiyeah-mp-v1', 'lobby'));
+    this.pool.onEvent.add((payload) => {
       try {
-        const ad = (typeof data === 'string' ? JSON.parse(data) : data) as GameAd;
-        if (ad && typeof ad.id === 'string') {
-          this.ads.set(ctx.peerId, ad);
-          this.onUpdate?.();
-        }
+        const m = JSON.parse(payload) as { t?: string; ad?: GameAd };
+        if (m.t !== 'ad' || !m.ad || typeof m.ad.id !== 'string') return;
+        this.ads.set(m.ad.id, { ad: m.ad, seen: Date.now() });
+        this.update();
       } catch {
-        /* ignore */
+        /* ignore malformed */
       }
     });
-    room.onPeerJoin(() => {
-      if (this.myAd) void this.sendAd?.(JSON.stringify(this.myAd));
-      this.onUpdate?.();
-    });
-    room.onPeerLeave((ctx) => {
-      this.ads.delete(ctx.peerId);
-      this.onUpdate?.();
-    });
-    // Re-announce periodically: a host that advertised before a seeker even
-    // opened the list never fires onPeerJoin for them again, and one lost
-    // advertisement must not hide the game from the list.
+    // Re-announce periodically and expire stale ads: the seeker may open the
+    // list long after the host advertised, and a host that closed its tab
+    // must not stay in the list forever.
     this.timer = window.setInterval(() => {
-      if (this.myAd) void this.sendAd?.(JSON.stringify(this.myAd));
+      const now = Date.now();
+      for (const [id, entry] of [...this.ads]) {
+        if (now - entry.seen > 45000) this.ads.delete(id);
+      }
+      if (this.myAd) this.pool.publish(JSON.stringify({ t: 'ad', ad: this.myAd }));
+      this.update();
     }, 15000);
   }
 
   advertise(ad: GameAd): void {
     this.myAd = ad;
-    void this.sendAd?.(JSON.stringify(ad));
+    this.pool.publish(JSON.stringify({ t: 'ad', ad }));
   }
 
   list(): GameAd[] {
-    return [...this.ads.values()];
+    return [...this.ads.values()].map((e) => e.ad);
+  }
+
+  relayState(): { open: number; total: number } {
+    return this.pool.relayCount();
   }
 
   leave(): void {
@@ -697,18 +699,8 @@ export class LobbyRoom {
       window.clearInterval(this.timer);
       this.timer = null;
     }
-    try {
-      this.room?.leave();
-    } catch {
-      /* ignore */
-    }
-    this.room = null;
+    this.pool.leave();
   }
 }
 
 export type { GameAd };
-
-/** Open a LAN session pair (host or joiner) using manual SDP exchange. */
-export function createTrysteroTransport(roomId: string, onError?: (e: unknown) => void): TrysteroTransport {
-  return new TrysteroTransport(roomId, onError);
-}

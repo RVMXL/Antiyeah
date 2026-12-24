@@ -34,7 +34,7 @@ export interface MenuCallbacks {
   leaveMp(): void;
 }
 
-export type Screen = 'main' | 'skirmish' | 'mp' | 'mp-host' | 'mp-join' | 'mp-lan-host' | 'mp-lan-join' | 'lobby' | 'howto';
+export type Screen = 'main' | 'skirmish' | 'mp' | 'mp-host' | 'mp-join' | 'mp-lan' | 'lobby' | 'howto';
 
 export class Menu {
   private root: HTMLElement;
@@ -266,11 +266,8 @@ export class Menu {
         this.cb.enterPublicLobby();
         this.renderMpJoin(card);
         break;
-      case 'mp-lan-host':
-        this.renderLanHost(card);
-        break;
-      case 'mp-lan-join':
-        this.renderLanJoin(card);
+      case 'mp-lan':
+        this.renderLan(card);
         break;
       case 'lobby':
         this.renderLobby(card);
@@ -305,7 +302,7 @@ export class Menu {
 
   private backBtn(): HTMLButtonElement {
     return this.btn(t('back'), () => {
-      if (this.screen === 'lobby' || this.screen === 'mp-host' || this.screen === 'mp-join' || this.screen === 'mp-lan-host' || this.screen === 'mp-lan-join') {
+      if (this.screen === 'lobby' || this.screen === 'mp-host' || this.screen === 'mp-join' || this.screen === 'mp-lan') {
         this.cb.leaveMp();
       }
       this.open(this.screen === 'howto' || this.screen === 'skirmish' || this.screen === 'mp' ? 'main' : 'mp');
@@ -366,8 +363,8 @@ export class Menu {
     stack.className = 'menu-stack';
     stack.append(
       this.btn(t('mpCreateGame'), () => this.openHost('public'), 'menu-btn primary'),
-      this.btn(t('mpJoinPublic'), () => this.open('mp-join')),
-      this.btn(t('mpLan'), () => this.openLanChoice(card)),
+      this.btn(t('mpJoinBtn'), () => this.open('mp-join')),
+      this.btn(t('mpLan'), () => this.open('mp-lan')),
       this.backBtn(),
     );
     card.append(stack);
@@ -377,16 +374,6 @@ export class Menu {
       note.textContent = `${t('mpCode')}: ${this.prefillCode}`;
       card.append(note);
     }
-  }
-
-  private openLanChoice(card: HTMLElement): void {
-    const stack = card.querySelector('.menu-stack') as HTMLElement;
-    stack.textContent = '';
-    stack.append(
-      this.btn(t('mpLanHost'), () => this.open('mp-lan-host')),
-      this.btn(t('mpLanJoin'), () => this.open('mp-lan-join')),
-      this.backBtn(),
-    );
   }
 
   private renderMpHost(card: HTMLElement): void {
@@ -432,7 +419,7 @@ export class Menu {
   }
 
   private renderMpJoin(card: HTMLElement): void {
-    card.append(this.title(t('mpJoinPublic')));
+    card.append(this.title(t('mpFindGame')));
     const saved = loadSettings();
     // Own nickname first, then a private room by code, then the public list.
     const nickInput = this.input(t('nickPlaceholder'), saved.nick ?? '');
@@ -486,66 +473,70 @@ export class Menu {
     this.adsRenderer?.();
   }
 
-  private lanAreas: {
-    offer: HTMLTextAreaElement | null;
-    answer: HTMLTextAreaElement | null;
-    remote: HTMLTextAreaElement | null;
-  } = { offer: null, answer: null, remote: null };
+  wsHostCreate: ((s: { players: number; bots: number; size: MapSize; difficulty: Difficulty; fog: boolean; color: number; dip: boolean }) => void) | null = null;
+  wsJoinSubmit: (() => void) | null = null;
 
-  lanAreasAccess(): Menu['lanAreas'] {
-    return this.lanAreas;
+  /**
+   * LAN / Radmin screen. When the page is served by the python helper
+   * (antiyeah-host.py) the buttons start the star-topology transport
+   * directly; on the HTTPS site it explains the helper and offers the
+   * download, because a browser page cannot listen on a socket itself.
+   */
+  private renderLan(card: HTMLElement): void {
+    card.append(this.title(t('mpLan')));
+    const body = document.createElement('div');
+    card.append(body);
+    fetch('antiyeah-lan-marker.txt', { cache: 'no-store' })
+      .then((r) => (r.ok ? r.text() : ''))
+      .then((marker) => {
+        body.textContent = '';
+        if (marker.trim() === 'antiyeah-lan') {
+          const saved = loadSettings();
+          const { box, get } = this.settingsForm(saved, 'mp');
+          const nickInput = this.input(t('nickPlaceholder'), saved.nick ?? '');
+          const stack = document.createElement('div');
+          stack.className = 'menu-stack';
+          stack.append(
+            this.btn(t('lanHostBtn'), () => {
+              saveSettings({ ...loadSettings(), nick: nickInput.value.trim().slice(0, 20) });
+              this.wsHostCreate?.(get());
+            }, 'menu-btn primary'),
+            this.btn(t('lanJoinBtn'), () => {
+              saveSettings({ ...loadSettings(), nick: nickInput.value.trim().slice(0, 20) });
+              this.wsJoinSubmit?.();
+            }),
+            this.backBtn(),
+          );
+          body.append(this.row(t('nick'), nickInput), box, stack);
+        } else {
+          const help = document.createElement('div');
+          help.className = 'menu-note';
+          help.textContent = t('lanHelperHelp');
+          const steps = document.createElement('ol');
+          steps.className = 'menu-steps';
+          for (const step of tArr('lanHelperSteps')) {
+            const li = document.createElement('li');
+            li.textContent = step;
+            steps.append(li);
+          }
+          const dl = this.btn(t('lanDownload'), () => {
+            window.open('antiyeah-host.py', '_blank');
+          }, 'menu-btn');
+          const stack = document.createElement('div');
+          stack.className = 'menu-stack';
+          stack.append(dl, this.backBtn());
+          body.append(help, steps, stack);
+        }
+      })
+      .catch(() => {
+        body.textContent = '';
+        const note = document.createElement('div');
+        note.className = 'menu-note';
+        note.textContent = t('lanHelperHelp');
+        body.append(note, this.backBtn());
+      });
   }
 
-  private renderLanHost(card: HTMLElement): void {
-    card.append(this.title(t('mpLanHost')));
-    const help = document.createElement('div');
-    help.className = 'menu-note';
-    help.textContent = t('mpLanHelp');
-    const saved = loadSettings();
-    const { box, get } = this.settingsForm(saved, 'mp');
-    const myOffer = document.createElement('textarea');
-    myOffer.className = 'menu-area';
-    myOffer.readOnly = true;
-    const remoteAnswer = document.createElement('textarea');
-    remoteAnswer.className = 'menu-area';
-    remoteAnswer.placeholder = t('mpPasteAnswer');
-    this.lanAreas = { offer: myOffer, answer: null, remote: remoteAnswer };
-    const createBtn = this.btn(
-      t('mpCreate'),
-      () => this.hostLanCreate?.(get()),
-      'menu-btn primary',
-    );
-    const copyBtn = this.btn(t('copy'), () => copyText(myOffer.value));
-    const connectBtn = this.btn(
-      t('mpConnect'),
-      () => this.hostLanAccept?.(remoteAnswer.value),
-      'menu-btn primary',
-    );
-    card.append(help, box, createBtn, this.row(t('mpMyOffer'), copyBtn), myOffer, remoteAnswer, connectBtn, this.backBtn());
-  }
-
-  private renderLanJoin(card: HTMLElement): void {
-    card.append(this.title(t('mpLanJoin')));
-    const help = document.createElement('div');
-    help.className = 'menu-note';
-    help.textContent = t('mpLanHelp');
-    const remoteOffer = document.createElement('textarea');
-    remoteOffer.className = 'menu-area';
-    remoteOffer.placeholder = t('mpPasteOffer');
-    const myAnswer = document.createElement('textarea');
-    myAnswer.className = 'menu-area';
-    myAnswer.readOnly = true;
-    this.lanAreas = { offer: null, answer: myAnswer, remote: remoteOffer };
-    const copyBtn = this.btn(t('copy'), () => copyText(myAnswer.value));
-    const connectBtn = this.btn(
-      t('mpConnect'),
-      () => this.joinLanSubmit?.(remoteOffer.value),
-      'menu-btn primary',
-    );
-    card.append(help, remoteOffer, this.row(t('mpMyAnswer'), copyBtn), myAnswer, connectBtn, this.backBtn());
-  }
-
-  joinLanSubmit: ((offer: string) => void) | null = null;
 
   private renderLobby(card: HTMLElement): void {
     card.append(this.title(t('lobby')));

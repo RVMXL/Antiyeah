@@ -5,7 +5,9 @@ import { Hud, type Placement } from './ui/hud';
 import { Menu, loadSettings, randomCode, type MenuCallbacks } from './ui/menu';
 import { getLang, t } from './ui/i18n';
 import { LocalSession, LobbyRoom, NetSession, type BaseSession, type GameAd, type SessionListener } from './net/session';
-import { LanTransport, TrysteroTransport } from './net/transport';
+import { WSTransport, type Transport } from './net/transport';
+import { RelayPool, roomChannel } from './net/nostr';
+import { WebRtcPoolTransport } from './net/webrtc';
 import { UNIT_STATS, type Difficulty, type MapSize } from './core/constants';
 import { moveZone, neighbors, provinceHexes, recruitTargets, relationBetween } from './core/rules';
 import type { Command, GameState, UnitType } from './core/types';
@@ -60,7 +62,7 @@ class App implements SessionListener, MenuCallbacks {
   private netSession: NetSession | null = null;
   private seenOffers = new Set<number>();
   private lobby: LobbyRoom | null = null;
-  private lan: LanTransport | null = null;
+  private wsTransport: WSTransport | null = null;
   private privateCode = '';
   private lastState: GameState | null = null;
   private lastMapKey = '';
@@ -78,9 +80,8 @@ class App implements SessionListener, MenuCallbacks {
     });
     this.menu = new Menu(this);
     this.menu.adsProvider = () => (this.lobby ? this.lobby.list() : []);
-    this.menu.hostLanCreate = (s: AppSettings) => void this.hostLanOffer(s);
-    this.menu.hostLanAccept = (answer: string) => void this.hostLanAccept(answer);
-    this.menu.joinLanSubmit = (offer: string) => void this.joinLanOffer(offer);
+    this.menu.wsHostCreate = (s: AppSettings) => this.wsHost(s);
+    this.menu.wsJoinSubmit = () => this.wsJoin();
 
     const resize = (): void => {
       this.renderer.resize();
@@ -253,16 +254,20 @@ class App implements SessionListener, MenuCallbacks {
     ns.myToken = identityToken();
     ns.myColor = color;
     ns.seatColors[0] = color;
+    // The host owns seat 0: its token, its name.
+    ns.seatTokens[0] = ns.myToken;
+    ns.names[0] = this.userName();
     this.netSession = ns;
     this.session = ns;
     if (privateCode) {
       this.privateCode = privateCode;
-      const transport = new TrysteroTransport(`p-${privateCode}`);
+      const roomId = `p-${privateCode}`;
+      const transport = this.newWebRtcTransport(roomId, true);
       ns.attachGameTransport(transport, true);
     } else {
       const roomId = `g-${randomCode()}${Date.now().toString(36).slice(-4)}`;
       ns.roomId = roomId;
-      const transport = new TrysteroTransport(roomId);
+      const transport = this.newWebRtcTransport(roomId, true);
       ns.attachGameTransport(transport, true);
       this.lobby = new LobbyRoom(() => this.menu.refreshAds());
       const publish = (): void => {
@@ -278,6 +283,13 @@ class App implements SessionListener, MenuCallbacks {
     this.onLobbyChange();
   }
 
+  /** One RelayPool per room; signaling flows over Nostr, data over WebRTC. */
+  private newWebRtcTransport(roomId: string, isHost: boolean): WebRtcPoolTransport {
+    const pool = new RelayPool();
+    pool.useChannel(roomChannel('antiyeah-mp-v1', roomId));
+    return new WebRtcPoolTransport(pool, roomId, isHost);
+  }
+
   private publishAd: (() => void) | null = null;
 
   joinPublic(ad: GameAd): void {
@@ -290,10 +302,10 @@ class App implements SessionListener, MenuCallbacks {
     ns.myColor = saved.color;
     this.netSession = ns;
     this.session = ns;
-    const transport = new TrysteroTransport(ad.id);
+    const transport = this.newWebRtcTransport(ad.id, false);
     ns.attachGameTransport(transport, false);
+    void transport.startOffer();
     transport.onPeerJoin(() => transport.send(this.helloMsg()));
-    transport.send(this.helloMsg());
     this.menu.open('lobby');
     this.onLobbyChange();
   }
@@ -307,10 +319,10 @@ class App implements SessionListener, MenuCallbacks {
     this.netSession = ns;
     this.session = ns;
     this.privateCode = code;
-    const transport = new TrysteroTransport(`p-${code}`);
+    const transport = this.newWebRtcTransport(`p-${code}`, false);
     ns.attachGameTransport(transport, false);
+    void transport.startOffer();
     transport.onPeerJoin(() => transport.send(this.helloMsg()));
-    transport.send(this.helloMsg());
     this.menu.open('lobby');
     this.onLobbyChange();
   }
@@ -366,8 +378,8 @@ class App implements SessionListener, MenuCallbacks {
     this.seenOffers.clear();
     this.lobby?.leave();
     this.lobby = null;
-    this.lan?.leave();
-    this.lan = null;
+    this.wsTransport?.leave();
+    this.wsTransport = null;
     this.publishAd = null;
     this.selected = null;
     this.highlights = EMPTY_HIGHLIGHTS;
@@ -384,37 +396,31 @@ class App implements SessionListener, MenuCallbacks {
 
   /* ------------------------------ LAN ------------------------------- */
 
-  private async hostLanOffer(s: AppSettings): Promise<void> {
+  /**
+   * Host a LAN game through the python helper (antiyeah-host.py). The helper
+   * relays frames between browsers on the same LAN / Radmin VPN network.
+   */
+  wsHost(s: AppSettings): void {
     this.teardownSession();
     const { color, dip, ...lobby } = s;
     const ns = new NetSession('host', { ...lobby, dip }, this);
     ns.myToken = identityToken();
     ns.myColor = color;
     ns.seatColors[0] = color;
+    // The host owns seat 0: its token, its name.
+    ns.seatTokens[0] = ns.myToken;
+    ns.names[0] = this.userName();
     this.netSession = ns;
     this.session = ns;
-    const lan = new LanTransport();
-    this.lan = lan;
-    ns.attachGameTransport(lan, true);
-    lan.onOpen(() => this.onLobbyChange());
-    const offer = await lan.createOffer();
-    this.menu.open('mp-lan-host');
-    const areas = this.menu.lanAreasAccess();
-    if (areas.offer) areas.offer.value = offer;
+    const wsT = new WSTransport(this.lanHubUrl(), 'host', () => this.hud.toast(t('errorConnect')));
+    this.wsTransport = wsT;
+    ns.attachGameTransport(wsT, true);
+    this.menu.open('lobby');
     this.onLobbyChange();
   }
 
-  private async hostLanAccept(answer: string): Promise<void> {
-    if (!this.lan) return;
-    try {
-      await this.lan.acceptAnswer(answer.trim());
-      this.hud.toast(t('mpConnected'));
-    } catch {
-      this.hud.toast(t('errorConnect'));
-    }
-  }
-
-  private async joinLanOffer(offer: string): Promise<void> {
+  /** Join the game hosted on the helper the page was opened from. */
+  wsJoin(): void {
     this.teardownSession();
     const saved = loadSettings();
     const ns = new NetSession('client', { players: 2, bots: 0, size: 'medium', difficulty: 'normal', fog: false, dip: false }, this);
@@ -422,22 +428,20 @@ class App implements SessionListener, MenuCallbacks {
     ns.myColor = saved.color;
     this.netSession = ns;
     this.session = ns;
-    const lan = new LanTransport();
-    this.lan = lan;
-    ns.attachGameTransport(lan, false);
-    lan.onOpen(() => {
-      lan.send(this.helloMsg());
-      this.hud.toast(t('mpConnected'));
-      this.onLobbyChange();
+    const wsT = new WSTransport(this.lanHubUrl(), 'join', () => this.hud.toast(t('errorConnect')));
+    this.wsTransport = wsT;
+    ns.attachGameTransport(wsT, false);
+    wsT.onPeerJoin((id) => {
+      if (id === wsT.hostPeer()) wsT.send(this.helloMsg());
     });
-    try {
-      const answer = await lan.joinWithOffer(offer.trim());
-      this.menu.open('mp-lan-join');
-      const areas = this.menu.lanAreasAccess();
-      if (areas.answer) areas.answer.value = answer;
-    } catch {
-      this.hud.toast(t('errorConnect'));
-    }
+    this.menu.open('lobby');
+    this.onLobbyChange();
+  }
+
+  /** WS endpoint of the helper that served this page (same origin). */
+  private lanHubUrl(): string {
+    const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    return `${proto}//${window.location.host}/ws`;
   }
 
   /* --------------------------- game screen -------------------------- */
@@ -783,4 +787,5 @@ function samePlacement(a: Placement | null, b: Placement | null): boolean {
   get app() {
     return app;
   },
+  net: { RelayPool, roomChannel },
 };

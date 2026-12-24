@@ -4,6 +4,24 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.4.0 — 2026-12-24
+
+### Changed (multiplayer architecture)
+
+- The peer-to-peer library is gone — the whole online stack is now ours: game announcements and WebRTC signaling travel as signed ephemeral events over 8 public Nostr relays (extendable in localStorage via `antiyeah.nostrRelays`), and the game traffic runs on direct WebRTC connections with a TURN fallback for carrier-grade NAT. The old stack depended on four MQTT brokers that are unreachable from some networks, and its relay library dropped join messages intermittently — the two bugs that made public games invisible.
+- LAN / Radmin play is rebuilt Minecraft-style. A small python helper (antiyeah-host.py, standard library only) serves the game page on the host computer and relays frames between the players; the joiner just opens `http://<host-ip>:8765` and presses "Join the host game". The manual SDP copy/paste screens are removed.
+- "Join a public game" became "Join game": the join screen now serves both public ads and private rooms by code.
+
+### Added
+
+- Player nicknames (1.3.3) now also apply on the LAN screens.
+- The helper zip packs antiyeah-host.py together with a single-file build of the game, so LAN play needs no internet at all.
+
+### Fixed
+
+- Public lobby announcements now deliver in seconds (they were silently broken by the old stack).
+- A relay that rejects an event no longer kills the whole connection set; the rejection reason is logged.
+
 ## 1.3.3 — 2026-12-24
 
 ### Added

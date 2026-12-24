@@ -62,7 +62,8 @@ const STRINGS = {
     leave: 'Leave',
     stay: 'Stay',
     mpHostPublic: 'Host a public game',
-    mpJoinPublic: 'Join a public game',
+    mpJoinBtn: 'Join game',
+    mpFindGame: 'Join a game',
     mpPrivate: 'Private game by code',
     mpCreateGame: 'Create game',
     mpModePublic: 'Public',
@@ -79,12 +80,16 @@ const STRINGS = {
     mpCode: 'Room code',
     mpCreatePrivate: 'Create a private room',
     mpShareCode: 'Share this code or link',
-    mpLanHelp: 'Exchange SDP offers manually: no internet or signaling server is needed — works through LAN, Radmin VPN or any direct connection.',
-    mpLanHost: 'Host',
-    mpLanJoin: 'Join',
-    mpMyOffer: 'Your offer (copy it to the other player)',
-    mpMyAnswer: 'Your answer (copy it back to the host)',
-    mpPasteOffer: 'Paste the host offer here',
+    lanHostBtn: 'Host a LAN game',
+    lanJoinBtn: 'Join the host game',
+    lanHelperHelp: 'A browser cannot listen on a socket, so LAN play runs through a tiny python helper: it serves this page on your computer and relays the traffic inside your LAN / Radmin VPN network. No internet needed.',
+    lanHelperSteps: [
+      'Download antiyeah-host.py and put it in an empty folder.',
+      'Run: python antiyeah-host.py (needs Python 3.8+, no packages to install).',
+      'It prints a link like http://26.x.x.x:8765 — open it in the browser on this computer and press "Host a LAN game".',
+      'Other players open the same link on their devices and press "Join the host game".',
+    ],
+    lanDownload: 'Download antiyeah-host.py',
     mpPasteAnswer: 'Paste the joiner answer here',
     mpConnect: 'Connect',
     mpConnected: 'Connected',
@@ -211,7 +216,8 @@ const STRINGS = {
     leave: 'Выйти',
     stay: 'Остаться',
     mpHostPublic: 'Создать публичную игру',
-    mpJoinPublic: 'Присоединиться к публичной игре',
+    mpJoinBtn: 'Присоединиться к игре',
+    mpFindGame: 'Вход в игру',
     mpPrivate: 'Приватная игра по коду',
     mpCreateGame: 'Создать игру',
     mpModePublic: 'Публичная',
@@ -228,12 +234,16 @@ const STRINGS = {
     mpCode: 'Код комнаты',
     mpCreatePrivate: 'Создать приватную комнату',
     mpShareCode: 'Отправьте этот код или ссылку',
-    mpLanHelp: 'Обмен SDP-предложениями вручную: интернет и сервер сигналинга не нужны — работает через LAN, Radmin VPN или любое прямое соединение.',
-    mpLanHost: 'Хост',
-    mpLanJoin: 'Присоединиться',
-    mpMyOffer: 'Ваше предложение (скопируйте другому игроку)',
-    mpMyAnswer: 'Ваш ответ (скопируйте обратно хосту)',
-    mpPasteOffer: 'Вставьте сюда предложение хоста',
+    lanHostBtn: 'Создать игру в локальной сети',
+    lanJoinBtn: 'Войти к игре хоста',
+    lanHelperHelp: 'Браузер не умеет слушать порт, поэтому игра по LAN / Radmin VPN идёт через маленький python-хелпер: он раздаёт эту страницу на вашем компьютере и передаёт трафик внутри локальной сети. Интернет не нужен.',
+    lanHelperSteps: [
+      'Скачайте antiyeah-host.py и положите его в пустую папку.',
+      'Запустите: python antiyeah-host.py (нужен Python 3.8+, ставить пакеты не нужно).',
+      'Он покажет ссылку вида http://26.x.x.x:8765 — откройте её в браузере на этом же компьютере и нажмите «Создать игру в локальной сети».',
+      'Остальные игроки открывают ту же ссылку на своих устройствах и нажимают «Войти к игре хоста».',
+    ],
+    lanDownload: 'Скачать antiyeah-host.py',
     mpPasteAnswer: 'Вставьте сюда ответ присоединившегося',
     mpConnect: 'Соединить',
     mpConnected: 'Соединение установлено',
@@ -321,7 +331,7 @@ export function t(key: StringKey): string {
   return typeof value === 'string' ? value : '';
 }
 
-export function tArr(key: 'howtoText'): readonly string[] {
+export function tArr(key: 'howtoText' | 'lanHelperSteps'): readonly string[] {
   const value = (STRINGS[current] as Record<StringKey, unknown>)[key] ?? STRINGS.en[key];
   return Array.isArray(value) ? (value as readonly string[]) : [];
 }
