@@ -380,6 +380,8 @@ export class Menu {
 
   private renderMpHost(card: HTMLElement): void {
     card.append(this.title(t('mpCreateGame')));
+    const rtcNote = this.rtcWarn();
+    if (rtcNote) card.append(rtcNote);
     const saved = loadSettings();
     // One creation screen: switch between a public listing and a private code room.
     const modeRow = document.createElement('div');
@@ -422,6 +424,8 @@ export class Menu {
 
   private renderMpJoin(card: HTMLElement): void {
     card.append(this.title(t('mpFindGame')));
+    const rtcNote = this.rtcWarn();
+    if (rtcNote) card.append(rtcNote);
     const saved = loadSettings();
     // Own nickname first, then a private room by code, then the public list.
     const nickInput = this.input(t('nickPlaceholder'), saved.nick ?? '');
@@ -541,8 +545,20 @@ export class Menu {
   }
 
 
+  /** Warns when the browser cannot build peer connections at all (extension,
+      hardened browser build, or a proxy stripping WebRTC). */
+  private rtcWarn(): HTMLElement | null {
+    if (typeof RTCPeerConnection !== 'undefined') return null;
+    const note = document.createElement('div');
+    note.className = 'menu-note';
+    note.textContent = t('rtcBlocked');
+    return note;
+  }
+
   private renderLobby(card: HTMLElement): void {
     card.append(this.title(t('lobby')));
+    const rtcNote = this.rtcWarn();
+    if (rtcNote) card.append(rtcNote);
     const list = document.createElement('div');
     list.className = 'menu-lobby';
     const info = this.lobbyNet;

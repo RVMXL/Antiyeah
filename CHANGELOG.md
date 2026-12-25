@@ -4,6 +4,18 @@
 
 All notable user-facing changes to this project are documented here. Internal refactoring, file renames and repository structure changes are not listed.
 
+## 1.7.0 — 2026-12-25
+
+### UI polish
+
+- Custom scrollbars everywhere in the interface (diplomacy window, create-game menu, every scrollable panel): a thin amber thumb on a dark track, matching the game palette, replaces the stock browser bars.
+- The diplomacy window is wider (430 px desktop, 94vw phone) and no longer shows a stray horizontal scrollbar: alliance offer buttons wrap inside their card instead of poking out of it, and the window itself clips horizontal overflow.
+- Long nicknames on the mobile top bar are no longer clipped to "me…": pills and top-bar buttons wrap their text to extra lines (a single long word breaks anywhere), fonts scale down slightly on narrow screens, and top-bar buttons never shrink to zero width — the nickname pills absorb the pressure instead.
+
+### Added
+
+- A banner in the multiplayer screens (create / join / lobby) when `RTCPeerConnection` is missing entirely — a WebRTC-blocking extension such as WebRTC Control, a hardened browser build, or a stripping proxy — explaining that direct play is impossible and the game will fall back to relays in about 12 seconds.
+
 ## 1.6.0 — 2026-12-24
 
 ### Fixed

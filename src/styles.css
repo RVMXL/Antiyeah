@@ -88,12 +88,14 @@ body {
   border-radius: var(--radius);
   padding: 6px 12px;
   font-weight: 600;
-  white-space: nowrap;
-  /* Pills shrink with ellipsis so the top bar fits narrow phones. */
+  /* Long nicknames wrap to a second line instead of being clipped to
+     "me..." on narrow phones; overflow-wrap breaks a single long word. */
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: center;
+  line-height: 1.2;
   flex: 0 1 auto;
   min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 .hud-spacer {
@@ -121,13 +123,15 @@ body {
   white-space: nowrap;
 }
 
-/* Top-bar buttons (Diplomacy, Menu) shrink instead of pushing each other
-   off the screen on narrow phones. */
+/* Top-bar buttons (Diplomacy, Menu) shrink and wrap instead of pushing
+   each other off the screen on narrow phones. */
 .hud-top > .hud-btn {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  /* Buttons keep their full label: they never shrink to zero — the pills
+     with nicknames absorb the pressure instead. */
+  flex: 0 0 auto;
+  white-space: normal;
+  text-align: center;
+  line-height: 1.2;
 }
 
 .hud-btn.primary {
@@ -417,6 +421,18 @@ body {
     max-height: 45vh;
   }
 
+  .hud-dip {
+    width: min(94vw, 340px);
+    max-height: 55vh;
+  }
+
+  .hud-money,
+  .hud-round,
+  .hud-turn-label,
+  .hud-top > .hud-btn {
+    font-size: clamp(11px, 3.4vw, 13px);
+  }
+
   .hud-top {
     gap: 6px;
     padding: 6px 8px;
@@ -481,8 +497,10 @@ body {
 /* ---- diplomacy panel ---- */
 .hud-dip {
   top: 52px;
-  max-height: 60vh;
+  width: min(92vw, 430px);
+  max-height: 70vh;
   overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .hud-dip-row {
@@ -539,5 +557,46 @@ body {
 
 .hud-dip-msg-btns {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
+}
+
+.hud-dip-msg-btns .hud-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 8px 12px;
+  font-size: 14px;
+  white-space: normal;
+  text-align: center;
+}
+
+
+/* ---- custom scrollbars (diplomacy window, menus, every scroll box) ---- */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(242, 182, 50, 0.6) rgba(10, 16, 26, 0.55);
+}
+
+*::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+*::-webkit-scrollbar-track {
+  background: rgba(10, 16, 26, 0.55);
+  border-radius: 8px;
+}
+
+*::-webkit-scrollbar-thumb {
+  background: linear-gradient(180deg, rgba(242, 182, 50, 0.8), rgba(196, 138, 22, 0.8));
+  border-radius: 8px;
+  border: 2px solid rgba(10, 16, 26, 0.55);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: rgba(242, 182, 50, 0.95);
+}
+
+*::-webkit-scrollbar-corner {
+  background: transparent;
 }
